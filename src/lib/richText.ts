@@ -1,0 +1,270 @@
+export const TEXT_FONTS = [
+  { id: 'sans', label: 'DM Sans', css: "'DM Sans', sans-serif" },
+  { id: 'display', label: 'Jakarta Sans', css: "'Plus Jakarta Sans', sans-serif" },
+  { id: 'serif', label: 'Georgia Serif', css: "Georgia, 'Times New Roman', serif" },
+  { id: 'mono', label: 'JetBrains Mono', css: "'JetBrains Mono', monospace" },
+  { id: 'hand', label: 'Handschrift', css: "'Trebuchet MS', cursive, sans-serif" },
+] as const;
+
+export const TEXT_SIZES = [12, 14, 15, 18, 22, 28, 34] as const;
+
+const ALLOWED_TAGS = new Set([
+  'b',
+  'strong',
+  'i',
+  'em',
+  'u',
+  's',
+  'strike',
+  'del',
+  'span',
+  'div',
+  'p',
+  'br',
+  'ul',
+  'ol',
+  'li',
+  'font',
+]);
+
+const DROP_SUBTREE_TAGS = new Set([
+  'script',
+  'style',
+  'iframe',
+  'object',
+  'embed',
+  'svg',
+  'math',
+  'noscript',
+  'template',
+  'form',
+  'input',
+  'button',
+  'textarea',
+  'select',
+  'link',
+  'meta',
+]);
+
+const SAFE_COLOR_RE =
+  /^(#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|rgb\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)|rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(?:0|1|0?\.\d+)\s*\))$/;
+const SAFE_PX_RE = /^(\d{1,2})(?:\.\d+)?px$/;
+const SAFE_ALIGN_SET = new Set(['left', 'center', 'right', 'justify']);
+
+const ALLOWED_FONT_FAMILY_MAP: Record<string, string> = {
+  'dm sans': "'DM Sans', sans-serif",
+  'plus jakarta sans': "'Plus Jakarta Sans', sans-serif",
+  georgia: "Georgia, 'Times New Roman', serif",
+  'times new roman': "Georgia, 'Times New Roman', serif",
+  serif: "Georgia, 'Times New Roman', serif",
+  'jetbrains mono': "'JetBrains Mono', monospace",
+  monospace: "'JetBrains Mono', monospace",
+  'trebuchet ms': "'Trebuchet MS', cursive, sans-serif",
+  cursive: "'Trebuchet MS', cursive, sans-serif",
+  'sans-serif': "'DM Sans', sans-serif",
+};
+
+const LEGACY_FONT_SIZE_MAP: Record<string, string> = {
+  '1': '12px',
+  '2': '14px',
+  '3': '15px',
+  '4': '18px',
+  '5': '22px',
+  '6': '28px',
+  '7': '34px',
+};
+
+function sanitizeFontFamily(raw: string): string | null {
+  const lower = raw.toLowerCase();
+  for (const [key, safeCss] of Object.entries(ALLOWED_FONT_FAMILY_MAP)) {
+    if (lower.includes(key)) {
+      return safeCss;
+    }
+  }
+  return null;
+}
+
+function sanitizeColor(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (SAFE_COLOR_RE.test(trimmed)) return trimmed;
+  return null;
+}
+
+function sanitizeFontSize(raw: string): string | null {
+  const match = raw.trim().match(SAFE_PX_RE);
+  if (!match) return null;
+  const px = Math.max(10, Math.min(48, Number(match[1])));
+  return `${px}px`;
+}
+
+function sanitizeDecoration(raw: string): string | null {
+  const parts = raw
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((p) => p === 'underline' || p === 'line-through' || p === 'none');
+  if (parts.length === 0) return null;
+  return Array.from(new Set(parts)).join(' ');
+}
+
+function sanitizeElementStyle(el: HTMLElement): string {
+  const kept: string[] = [];
+  const st = el.style;
+
+  if (st.fontWeight) {
+    const fw = st.fontWeight.trim().toLowerCase();
+    if (fw === 'bold' || fw === 'normal' || fw === '600' || fw === '700') {
+      kept.push(`font-weight: ${fw}`);
+    }
+  }
+
+  if (st.fontStyle) {
+    const fs = st.fontStyle.trim().toLowerCase();
+    if (fs === 'italic' || fs === 'normal') {
+      kept.push(`font-style: ${fs}`);
+    }
+  }
+
+  const decRaw = st.textDecorationLine || st.textDecoration;
+  if (decRaw) {
+    const dec = sanitizeDecoration(decRaw);
+    if (dec) kept.push(`text-decoration: ${dec}`);
+  }
+
+  if (st.fontSize) {
+    const sz = sanitizeFontSize(st.fontSize);
+    if (sz) kept.push(`font-size: ${sz}`);
+  }
+
+  if (st.fontFamily) {
+    const fam = sanitizeFontFamily(st.fontFamily);
+    if (fam) kept.push(`font-family: ${fam}`);
+  }
+
+  if (st.color) {
+    const col = sanitizeColor(st.color);
+    if (col) kept.push(`color: ${col}`);
+  }
+
+  if (st.backgroundColor) {
+    const bg = sanitizeColor(st.backgroundColor);
+    if (bg) kept.push(`background-color: ${bg}`);
+  }
+
+  if (st.textAlign) {
+    const align = st.textAlign.trim().toLowerCase();
+    if (SAFE_ALIGN_SET.has(align)) {
+      kept.push(`text-align: ${align}`);
+    }
+  }
+
+  return kept.join('; ');
+}
+
+function sanitizeNode(node: Node, outDoc: Document): Node | null {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return outDoc.createTextNode(node.textContent || '');
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) {
+    return null;
+  }
+
+  const el = node as HTMLElement;
+  const tag = el.tagName.toLowerCase();
+
+  if (DROP_SUBTREE_TAGS.has(tag)) {
+    return null;
+  }
+
+  if (!ALLOWED_TAGS.has(tag)) {
+    const frag = outDoc.createDocumentFragment();
+    for (const child of Array.from(el.childNodes)) {
+      const cleanChild = sanitizeNode(child, outDoc);
+      if (cleanChild) frag.appendChild(cleanChild);
+    }
+    return frag;
+  }
+
+  // Convert legacy <font> tags generated by execCommand into clean <span>
+  let outTag = tag === 'font' ? 'span' : tag;
+  if (outTag === 'strike') outTag = 's';
+
+  const cleanEl = outDoc.createElement(outTag);
+
+  const styleParts: string[] = [];
+  const sanitizedInline = sanitizeElementStyle(el);
+  if (sanitizedInline) styleParts.push(sanitizedInline);
+
+  if (tag === 'font') {
+    const face = el.getAttribute('face');
+    if (face) {
+      const fam = sanitizeFontFamily(face);
+      if (fam) styleParts.push(`font-family: ${fam}`);
+    }
+    const color = el.getAttribute('color');
+    if (color) {
+      const col = sanitizeColor(color);
+      if (col) styleParts.push(`color: ${col}`);
+    }
+    const size = el.getAttribute('size');
+    if (size && LEGACY_FONT_SIZE_MAP[size]) {
+      styleParts.push(`font-size: ${LEGACY_FONT_SIZE_MAP[size]}`);
+    }
+  }
+
+  if (styleParts.length > 0) {
+    cleanEl.setAttribute('style', styleParts.join('; '));
+  }
+
+  for (const child of Array.from(el.childNodes)) {
+    const cleanChild = sanitizeNode(child, outDoc);
+    if (cleanChild) cleanEl.appendChild(cleanChild);
+  }
+
+  return cleanEl;
+}
+
+export function sanitizeRichTextHtml(raw: string): string {
+  if (!raw) return '';
+  if (typeof DOMParser === 'undefined') {
+    return raw.replace(/[<>]/g, '');
+  }
+  const parser = new DOMParser();
+  const parsed = parser.parseFromString(`<div>${raw}</div>`, 'text/html');
+  const root = parsed.body.firstElementChild;
+  if (!root) return '';
+
+  const outDoc = document.implementation.createHTMLDocument('');
+  const container = outDoc.createElement('div');
+  for (const child of Array.from(root.childNodes)) {
+    const clean = sanitizeNode(child, outDoc);
+    if (clean) container.appendChild(clean);
+  }
+  return container.innerHTML;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+const HAS_RICH_HTML_RE = /<\/?(b|strong|i|em|u|s|strike|del|span|div|p|br|ul|ol|li|font)(\s|>|\/)/i;
+
+export function toInitialEditorHtml(content: string): string {
+  if (!content) return '';
+  if (HAS_RICH_HTML_RE.test(content)) {
+    return sanitizeRichTextHtml(content);
+  }
+  return escapeHtml(content).replace(/\n/g, '<br>');
+}
+
+export function isRichHtmlEmpty(html: string): boolean {
+  const plain = html
+    .replace(/<br\s*\/?>/gi, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\u200B/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .trim();
+  return plain.length === 0;
+}

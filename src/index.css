@@ -1,0 +1,212 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html, body, #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Smooth touch handling for handwriting canvas */
+.ink-surface {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* Subtle custom scrollbars for notebook panes */
+.pane-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.pane-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.pane-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.22);
+  border-radius: 3px;
+}
+.pane-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.4);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Rich-text note block typography & placeholder */
+.rich-note-editor:empty::before {
+  content: attr(data-placeholder);
+  color: rgb(148 163 184);
+  pointer-events: none;
+}
+
+.rich-note-editor ul {
+  list-style-type: disc;
+  padding-left: 1.4rem;
+  margin: 0.25rem 0;
+}
+
+.rich-note-editor ol {
+  list-style-type: decimal;
+  padding-left: 1.4rem;
+  margin: 0.25rem 0;
+}
+
+.rich-note-editor li {
+  margin: 0.1rem 0;
+}
+
+/* Rendered Markdown preview typography */
+.md-preview h1 {
+  font-family: var(--font-display);
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 0.25rem 0 0.5rem;
+}
+.md-preview h2 {
+  font-family: var(--font-display);
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 0.5rem 0 0.35rem;
+}
+.md-preview h3 {
+  font-family: var(--font-display);
+  font-size: 1.02rem;
+  font-weight: 600;
+  margin: 0.4rem 0 0.25rem;
+}
+.md-preview h4 {
+  font-size: 0.94rem;
+  font-weight: 600;
+  margin: 0.35rem 0 0.2rem;
+}
+.md-preview p {
+  margin: 0.3rem 0;
+}
+.md-preview ul {
+  list-style-type: disc;
+  padding-left: 1.35rem;
+  margin: 0.35rem 0;
+}
+.md-preview ul.md-task-list {
+  list-style: none;
+  padding-left: 0;
+}
+.md-preview li.md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  margin: 0.25rem 0;
+}
+.md-preview .md-checkbox {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.05rem;
+  height: 1.05rem;
+  margin-top: 0.2rem;
+  border-radius: 0.25rem;
+  border: 1px solid rgb(148 163 184);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.md-preview .md-checkbox.md-checked {
+  background-color: #6B21A8;
+  border-color: #6B21A8;
+  color: #ffffff;
+}
+.md-preview .md-task-done {
+  text-decoration: line-through;
+  opacity: 0.55;
+}
+.md-preview ol {
+  list-style-type: decimal;
+  padding-left: 1.35rem;
+  margin: 0.35rem 0;
+}
+.md-preview blockquote {
+  border-left: 2px solid #6B21A8;
+  padding-left: 0.75rem;
+  margin: 0.4rem 0;
+  opacity: 0.85;
+}
+.md-preview code {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  background-color: rgba(148, 163, 184, 0.18);
+}
+.md-preview pre {
+  margin: 0.45rem 0;
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.5rem;
+  background-color: rgb(15 23 42);
+  color: rgb(241 245 249);
+  overflow-x: auto;
+}
+.md-preview pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 0.8rem;
+}
+.md-preview a {
+  color: #6B21A8;
+  text-decoration: underline;
+}
+.dark .md-preview a {
+  color: rgb(192 132 252);
+}
+.md-preview hr {
+  border: 0;
+  border-top: 1px solid rgba(148, 163, 184, 0.35);
+  margin: 0.65rem 0;
+}
+.md-preview table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.86rem;
+}
+.md-preview th,
+.md-preview td {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+.md-preview th {
+  font-weight: 600;
+  background-color: rgba(148, 163, 184, 0.12);
+}
+
+
