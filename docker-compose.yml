@@ -1,0 +1,28 @@
+services:
+  inkfolio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Alternativ direkt das in GitHub Container Registry gebaute Image nutzen:
+    # image: ghcr.io/<GITHUB-USER>/<REPO-NAME>:latest
+    container_name: inkfolio
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      APP_URL: "${APP_URL:-http://localhost:3000}"
+      STORAGE_DRIVER: "${STORAGE_DRIVER:-local}"
+      # Optional: AES-256-GCM-Schlüssel für S3/WebDAV (aus .env laden, nicht im Compose hartcodieren)
+      STORAGE_ENCRYPTION_KEY: "${STORAGE_ENCRYPTION_KEY:-}"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - inkfolio_data:/app/data
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  inkfolio_data:

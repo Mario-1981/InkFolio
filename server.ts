@@ -3,7 +3,6 @@ import http from 'node:http';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import {
   addUserToGroup,
   applyNotebookBackgroundColor,
@@ -262,6 +261,11 @@ async function startServer(): Promise<void> {
 
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer);
+
+  // Healthcheck endpoint for Docker / reverse proxies
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
 
   // =========================================================
   // AUTH & FIRST-RUN ADMIN SETUP
@@ -3181,6 +3185,7 @@ export class ErrorOverlay extends HTMLElement {}
 `);
     });
 
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, ws: false, hmr: false },
       appType: 'spa',
@@ -3194,10 +3199,20 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`InkFolio server listening on http://0.0.0.0:${PORT}`);
   });
+
+  const gracefulShutdown = (signal: string) => {
+    console.log(`Received ${signal}, shutting down InkFolio gracefully...`);
+    httpServer.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 startServer().catch((err) => {

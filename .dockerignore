@@ -1,0 +1,24 @@
+# Dependencies & build artifacts
+node_modules
+dist
+dist-server
+build
+coverage
+rust-ink-engine/target
+
+# Local runtime data & secrets (never bake into Docker image)
+data
+.env
+.env.*
+!.env.example
+
+# Git, CI & editor metadata
+.git
+.github
+.gitignore
+.DS_Store
+*.log
+*.md
+docker
+docker-compose.yml
+Dockerfile
