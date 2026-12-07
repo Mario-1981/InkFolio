@@ -8,7 +8,7 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json ./
-RUN npm install --no-audit --no-fund
+RUN npm install --legacy-peer-deps --no-audit --no-fund
 
 COPY index.html tsconfig.json vite.config.ts server.ts ./
 COPY src ./src
@@ -21,7 +21,8 @@ RUN npm run build && \
       --target=node22 \
       --format=esm \
       --packages=external \
-      --outfile=dist-server/server.mjs
+      --outfile=dist-server/server.mjs && \
+    node -e "const fs = require('node:fs'); const p = JSON.parse(fs.readFileSync('package.json', 'utf8')); const keep = ['dotenv', 'express', 'mysql2', 'qrcode', '@simplewebauthn/server', 'ws']; const dependencies = Object.fromEntries(keep.map((k) => [k, p.dependencies[k]])); fs.writeFileSync('package.runtime.json', JSON.stringify({ name: p.name, version: p.version, private: true, type: p.type, dependencies }, null, 2));"
 
 # =========================================================
 # Stage 2: Minimal Alpine Production Runtime
@@ -39,8 +40,8 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000
 
-# Install only runtime dependencies (no TypeScript/tsx/esbuild in final image)
-COPY package.json ./
+# Install only the backend runtime dependencies (frontend is pre-built in ./dist)
+COPY --from=builder /app/package.runtime.json ./package.json
 RUN npm install --omit=dev --no-audit --no-fund && \
     npm cache clean --force
 
