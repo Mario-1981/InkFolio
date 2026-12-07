@@ -485,9 +485,6 @@ export function ShareModal({
                     <div className="text-purple-700/90 dark:text-purple-300/90 mt-0.5">
                       Deine Berechtigung:{' '}
                       {PERMISSION_LABELS[activeScopePermission ?? notebook.myPermission ?? 'read']}
-                      {notebook.sharedGroupNames && notebook.sharedGroupNames.length > 0
-                        ? ` · Freigegeben über Gruppe: ${notebook.sharedGroupNames.join(', ')}`
-                        : ''}
                     </div>
                   </div>
                 </div>
@@ -615,32 +612,6 @@ export function ShareModal({
                   </div>
                 )}
               </div>
-
-              {/* Group permissions summary (notebook scope) */}
-              {activeTargetType === 'notebook' &&
-                notebook.permissions &&
-                notebook.permissions.length > 0 && (
-                  <div>
-                    <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2">
-                      Gruppen-Freigaben (über Administration verwaltet)
-                    </h3>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
-                      {notebook.permissions.map((gp) => (
-                        <div
-                          key={gp.groupId}
-                          className="px-3.5 py-2.5 flex items-center justify-between text-xs bg-white dark:bg-[#111318]"
-                        >
-                          <span className="font-medium text-slate-800 dark:text-slate-200">
-                            {gp.groupName || gp.groupId}
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400">
-                            {PERMISSION_LABELS[gp.permission]}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
             </>
           ) : (
             <>

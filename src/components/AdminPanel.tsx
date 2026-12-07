@@ -22,9 +22,6 @@ import { evaluatePasswordPolicy, PASSWORD_POLICY_SUMMARY } from '../lib/password
 import { PasswordPolicyChecklist } from './PasswordPolicyChecklist.tsx';
 import type {
   DatabaseStatus,
-  Group,
-  Notebook,
-  PermissionLevel,
   SsoProviderAdmin,
   StorageConfigInput,
   StorageDriverType,
@@ -36,15 +33,13 @@ import type {
 
 interface AdminPanelProps {
   currentUser: User;
-  notebooks: Notebook[];
   initialTab?: AdminTab;
-  onNotebooksChanged: () => void;
   onUploadSettingsChanged?: (maxUploadSizeMb: number) => void;
   onTrashSettingsChanged?: (retentionDays: number) => void;
   onClose: () => void;
 }
 
-type AdminTab = 'users' | 'groups' | 'database' | 'sso';
+type AdminTab = 'users' | 'database' | 'sso';
 
 const SSO_PRESETS: Record<
   SsoProviderAdmin['providerType'],
@@ -96,9 +91,7 @@ const SSO_PRESETS: Record<
 
 export function AdminPanel({
   currentUser,
-  notebooks,
   initialTab = 'users',
-  onNotebooksChanged,
   onUploadSettingsChanged,
   onTrashSettingsChanged,
   onClose,
@@ -108,7 +101,6 @@ export function AdminPanel({
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const [users, setUsers] = useState<User[]>([]);
-  const [groups, setGroups] = useState<Group[]>([]);
   const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
   const [ssoProviders, setSsoProviders] = useState<SsoProviderAdmin[]>([]);
   const [callbackUrl, setCallbackUrl] = useState('');
@@ -125,10 +117,6 @@ export function AdminPanel({
   const [newRole, setNewRole] = useState<UserRole>('member');
   const [resetPwdUserId, setResetPwdUserId] = useState<string | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState('');
-
-  // New group form
-  const [newGroupName, setNewGroupName] = useState('');
-  const [newGroupDesc, setNewGroupDesc] = useState('');
 
   // MariaDB form
   const [mariaHost, setMariaHost] = useState('');
@@ -173,7 +161,6 @@ export function AdminPanel({
   const [ssoClientSecret, setSsoClientSecret] = useState('');
   const [ssoScopes, setSsoScopes] = useState('openid profile email');
   const [ssoAutoProv, setSsoAutoProv] = useState(true);
-  const [ssoDefaultGroup, setSsoDefaultGroup] = useState('');
   const [ssoEnabled, setSsoEnabled] = useState(true);
   const [copiedCb, setCopiedCb] = useState(false);
 
@@ -197,9 +184,8 @@ export function AdminPanel({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, gRes, dRes, sRes, upRes, trRes, stRes] = await Promise.all([
+      const [uRes, dRes, sRes, upRes, trRes, stRes] = await Promise.all([
         api.adminListUsers(),
-        api.adminListGroups(),
         api.adminGetDatabaseStatus(),
         api.adminListSso(),
         api.getUploadSettings(),
@@ -207,7 +193,6 @@ export function AdminPanel({
         api.adminGetStorageStatus(),
       ]);
       setUsers(uRes.users);
-      setGroups(gRes.groups);
       setDbStatus(dRes.status);
       setSsoProviders(sRes.providers);
       setCallbackUrl(sRes.callbackUrl);
@@ -313,66 +298,6 @@ export function AdminPanel({
       await api.adminResetUser2fa(u.id);
       showOk(`2FA für ${u.username} wurde zurückgesetzt.`);
       await loadAll();
-    } catch (err) {
-      showErr((err as Error).message);
-    }
-  };
-
-  // --- Group handlers ---
-  const handleCreateGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      await api.adminCreateGroup(newGroupName, newGroupDesc);
-      setNewGroupName('');
-      setNewGroupDesc('');
-      showOk('Gruppe wurde erstellt.');
-      await loadAll();
-    } catch (err) {
-      showErr((err as Error).message);
-    }
-  };
-
-  const handleToggleGroupMember = async (group: Group, userId: string) => {
-    const exists = group.memberIds.includes(userId);
-    const nextIds = exists
-      ? group.memberIds.filter((id) => id !== userId)
-      : [...group.memberIds, userId];
-    try {
-      await api.adminSetGroupMembers(group.id, nextIds);
-      await loadAll();
-    } catch (err) {
-      showErr((err as Error).message);
-    }
-  };
-
-  const handleDeleteGroup = async (group: Group) => {
-    try {
-      await api.adminDeleteGroup(group.id);
-      showOk(`Gruppe "${group.name}" gelöscht.`);
-      await loadAll();
-      onNotebooksChanged();
-    } catch (err) {
-      showErr((err as Error).message);
-    }
-  };
-
-  const handleNotebookPermissionChange = async (
-    notebook: Notebook,
-    groupId: string,
-    level: PermissionLevel | 'none'
-  ) => {
-    const current = (notebook.permissions || []).filter((p) => p.groupId !== groupId);
-    const next =
-      level === 'none'
-        ? current.map((p) => ({ groupId: p.groupId, permission: p.permission }))
-        : [
-            ...current.map((p) => ({ groupId: p.groupId, permission: p.permission })),
-            { groupId, permission: level },
-          ];
-    try {
-      await api.adminSetNotebookPermissions(notebook.id, next);
-      showOk('Notizbuch-Freigaben gespeichert.');
-      onNotebooksChanged();
     } catch (err) {
       showErr((err as Error).message);
     }
@@ -621,7 +546,6 @@ export function AdminPanel({
         clientSecret: ssoClientSecret || undefined,
         scopes: ssoScopes,
         autoProvision: ssoAutoProv,
-        defaultGroupId: ssoDefaultGroup || null,
         enabled: ssoEnabled,
       });
       resetSsoForm();
@@ -644,7 +568,6 @@ export function AdminPanel({
     setSsoClientSecret('');
     setSsoScopes('openid profile email');
     setSsoAutoProv(true);
-    setSsoDefaultGroup('');
     setSsoEnabled(true);
   };
 
@@ -660,7 +583,6 @@ export function AdminPanel({
     setSsoClientSecret('');
     setSsoScopes(p.scopes);
     setSsoAutoProv(p.autoProvision);
-    setSsoDefaultGroup(p.defaultGroupId || '');
     setSsoEnabled(p.enabled);
   };
 
@@ -709,7 +631,7 @@ export function AdminPanel({
                 Administration
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Benutzer · Gruppen · Datenbank, Speicher & MariaDB · Single Sign-On
+                Benutzer (Admin &amp; Benutzer) · Datenbank, Speicher &amp; MariaDB · Single Sign-On
               </p>
             </div>
           </div>
@@ -729,7 +651,6 @@ export function AdminPanel({
           {(
             [
               { id: 'users', label: 'Benutzer', icon: Users },
-              { id: 'groups', label: 'Gruppen & Freigaben', icon: Shield },
               { id: 'database', label: 'Datenbank & Speicher', icon: Database },
               { id: 'sso', label: 'SSO / OIDC', icon: KeyRound },
             ] as const
@@ -818,7 +739,7 @@ export function AdminPanel({
                     onChange={(e) => setNewRole(e.target.value as UserRole)}
                     className="h-10 px-2.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
                   >
-                    <option value="member">Mitglied</option>
+                    <option value="member">Benutzer</option>
                     <option value="admin">Admin</option>
                   </select>
                   <button
@@ -841,6 +762,27 @@ export function AdminPanel({
               </div>
             </form>
 
+            {/* Compact role overview */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-4">
+                <span>
+                  <strong className="text-slate-800 dark:text-slate-200 tabular-nums">
+                    {users.filter((u) => u.role === 'admin').length}
+                  </strong>{' '}
+                  Admin{users.filter((u) => u.role === 'admin').length === 1 ? '' : 's'}
+                </span>
+                <span>
+                  <strong className="text-slate-800 dark:text-slate-200 tabular-nums">
+                    {users.filter((u) => u.role !== 'admin').length}
+                  </strong>{' '}
+                  normale Benutzer
+                </span>
+              </div>
+              <span>
+                Notizbücher, Abschnitte und Seiten werden direkt pro Benutzer oder per Freigabe-Link geteilt.
+              </span>
+            </div>
+
             <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -849,7 +791,6 @@ export function AdminPanel({
                       <th className="py-3 px-4">Benutzer</th>
                       <th className="py-3 px-4">Rolle</th>
                       <th className="py-3 px-4">Quelle</th>
-                      <th className="py-3 px-4">Gruppen</th>
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4 text-right">Aktionen</th>
                     </tr>
@@ -867,7 +808,7 @@ export function AdminPanel({
                           </div>
                         </td>
                         <td className="py-3 px-4 text-slate-700 dark:text-slate-300">
-                          {u.role === 'admin' ? 'Administrator' : 'Mitglied'}
+                          {u.role === 'admin' ? 'Admin' : 'Benutzer'}
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-slate-400">
                           <div>{u.authProvider === 'sso' ? 'SSO' : 'Lokal'}</div>
@@ -883,11 +824,6 @@ export function AdminPanel({
                                 .join(' · ')}
                             </div>
                           )}
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 dark:text-slate-400">
-                          {u.groups && u.groups.length > 0
-                            ? u.groups.map((g) => g.name).join(', ')
-                            : '—'}
                         </td>
                         <td className="py-3 px-4 text-xs font-medium">
                           <span
@@ -938,7 +874,7 @@ export function AdminPanel({
                                   onClick={() => handleToggleRole(u)}
                                   className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
                                 >
-                                  {u.role === 'admin' ? 'Als Mitglied' : 'Zum Admin'}
+                                  {u.role === 'admin' ? 'Als Benutzer' : 'Zum Admin'}
                                 </button>
                                 <button
                                   type="button"
@@ -988,169 +924,6 @@ export function AdminPanel({
                 </table>
               </div>
             </div>
-          </div>
-        )}
-
-        {/* ==================== GROUPS & PERMISSIONS TAB ==================== */}
-        {tab === 'groups' && (
-          <div className="mt-6 space-y-6">
-            <form
-              onSubmit={handleCreateGroup}
-              className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5"
-            >
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-4">
-                Neue Benutzergruppe erstellen
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <input
-                  type="text"
-                  required
-                  placeholder="Gruppenname (z. B. Produktteam) *"
-                  value={newGroupName}
-                  onChange={(e) => setNewGroupName(e.target.value)}
-                  className="h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                />
-                <input
-                  type="text"
-                  placeholder="Beschreibung (optional)"
-                  value={newGroupDesc}
-                  onChange={(e) => setNewGroupDesc(e.target.value)}
-                  className="h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="submit"
-                  className="h-10 px-4 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-sm font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Gruppe anlegen</span>
-                </button>
-              </div>
-            </form>
-
-            {groups.length === 0 ? (
-              <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                Noch keine Gruppen vorhanden. Lege oben deine erste Gruppe an, um Notizbücher für
-                Teams freizugeben.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                {groups.map((g) => (
-                  <div
-                    key={g.id}
-                    className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5"
-                  >
-                    <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
-                      <div>
-                        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                          {g.name}
-                        </h3>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                          {g.description || 'Keine Beschreibung'} ·{' '}
-                          <span className="tabular-nums">{g.memberIds.length} Mitglieder</span>
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteGroup(g)}
-                        title="Gruppe löschen"
-                        className="w-8 h-8 rounded-lg text-slate-400 hover:text-red-600 flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-
-                    <div className="mt-3 space-y-1.5">
-                      <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-                        Mitglieder zuweisen
-                      </p>
-                      {users.map((u) => {
-                        const checked = g.memberIds.includes(u.id);
-                        return (
-                          <label
-                            key={u.id}
-                            className="flex items-center justify-between py-1.5 px-2 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer"
-                          >
-                            <span className="text-sm text-slate-800 dark:text-slate-200">
-                              {u.displayName}{' '}
-                              <span className="text-xs text-slate-400 font-mono">@{u.username}</span>
-                            </span>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => handleToggleGroupMember(g, u.id)}
-                              className="w-4 h-4 accent-[#6B21A8]"
-                            />
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {/* Notebook Group Permissions Matrix */}
-            {groups.length > 0 && notebooks.length > 0 && (
-              <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5">
-                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-1">
-                  Notizbuch-Freigaben pro Gruppe
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">
-                  Lege fest, welche Gruppen Zugriff auf einzelne Notizbücher erhalten.
-                </p>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                        <th className="py-2.5 pr-4">Notizbuch</th>
-                        {groups.map((g) => (
-                          <th key={g.id} className="py-2.5 px-3">
-                            {g.name}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {notebooks.map((nb) => (
-                        <tr key={nb.id}>
-                          <td className="py-2.5 pr-4 font-medium text-slate-900 dark:text-white flex items-center gap-2">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: nb.color }}
-                            />
-                            <span>{nb.name}</span>
-                          </td>
-                          {groups.map((g) => {
-                            const currentPerm =
-                              nb.permissions?.find((p) => p.groupId === g.id)?.permission || 'none';
-                            return (
-                              <td key={g.id} className="py-2.5 px-3">
-                                <select
-                                  value={currentPerm}
-                                  onChange={(e) =>
-                                    handleNotebookPermissionChange(
-                                      nb,
-                                      g.id,
-                                      e.target.value as PermissionLevel | 'none'
-                                    )
-                                  }
-                                  className="h-8 px-2 rounded-lg bg-white dark:bg-[#111318] border border-slate-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200"
-                                >
-                                  <option value="none">Kein Zugriff</option>
-                                  <option value="read">Lesen</option>
-                                  <option value="write">Schreiben</option>
-                                  <option value="admin">Verwalten</option>
-                                </select>
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -1660,10 +1433,9 @@ export function AdminPanel({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-4 pt-5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-4 pt-5">
                 {[
                   { label: 'Benutzer', val: dbStatus.counts.users },
-                  { label: 'Gruppen', val: dbStatus.counts.groups },
                   { label: 'Notizbücher', val: dbStatus.counts.notebooks },
                   { label: 'Abschnitte', val: dbStatus.counts.sections },
                   { label: 'Seiten', val: dbStatus.counts.pages },
@@ -1822,7 +1594,7 @@ export function AdminPanel({
               </h2>
               <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 mb-5">
                 Verbinde einen MariaDB-Server, teste den Zugriff und übertrage anschließend das
-                vollständige Schema sowie alle bestehenden Benutzer, Gruppen, Notizbücher und
+                vollständige Schema sowie alle bestehenden Benutzer, Notizbücher und
                 Handschrift-Striche direkt im laufenden Betrieb.
               </p>
 
@@ -2073,23 +1845,6 @@ export function AdminPanel({
                     onChange={(e) => setSsoUserInfoUrl(e.target.value)}
                     className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono"
                   />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Standard-Gruppe bei Erstanmeldung
-                  </label>
-                  <select
-                    value={ssoDefaultGroup}
-                    onChange={(e) => setSsoDefaultGroup(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm"
-                  >
-                    <option value="">Keine Standard-Gruppe</option>
-                    {groups.map((g) => (
-                      <option key={g.id} value={g.id}>
-                        {g.name}
-                      </option>
-                    ))}
-                  </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">

@@ -10,27 +10,11 @@ export interface User {
   ssoSubject: string | null;
   active: boolean;
   createdAt: string;
-  groups?: { id: string; name: string }[];
   totpEnabled?: boolean;
   passkeyCount?: number;
 }
 
-export interface Group {
-  id: string;
-  name: string;
-  description: string;
-  createdAt: string;
-  memberIds: string[];
-}
-
 export type PermissionLevel = 'read' | 'write' | 'admin';
-
-export interface NotebookPermission {
-  notebookId: string;
-  groupId: string;
-  groupName?: string;
-  permission: PermissionLevel;
-}
 
 export type ShareTargetType = 'notebook' | 'section' | 'page';
 
@@ -45,11 +29,9 @@ export interface Notebook {
   isSharedByMe?: boolean;
   sharedScope?: ShareTargetType;
   sharedUserCount?: number;
-  sharedGroupNames?: string[];
   myPermission?: PermissionLevel | null;
   createdAt: string;
   updatedAt: string;
-  permissions?: NotebookPermission[];
 }
 
 export interface Section {
@@ -273,7 +255,6 @@ export interface SsoProviderAdmin extends SsoProviderPublic {
   hasClientSecret: boolean;
   scopes: string;
   autoProvision: boolean;
-  defaultGroupId: string | null;
   createdAt: string;
 }
 
@@ -283,7 +264,6 @@ export interface DatabaseStatus {
   sqliteSizeBytes: number;
   counts: {
     users: number;
-    groups: number;
     notebooks: number;
     sections: number;
     pages: number;

@@ -32,7 +32,8 @@
 
 ### Zusammenarbeit, Freigaben & Versionsverwaltung
 - **Echtzeit-Synchronisierung** über WebSockets mit Live-Strichvorschau und Präsenz-Cursorn
-- **Feingranulare Freigaben:** Ganze **Notizbücher**, einzelne **Abschnitte** oder einzelne **Seiten** für Benutzer, Gruppen (`read`, `write`, `admin`) oder per optional passwortgeschütztem und zeitlich begrenztem Freigabe-Link teilen
+- **Klare Rollenstruktur:** Zwei einfache Rollen (**Admin** und **Benutzer**) – ohne komplexe Gruppenverwaltung
+- **Feingranulare Freigaben:** Ganze **Notizbücher**, einzelne **Abschnitte** oder einzelne **Seiten** direkt für einzelne **Benutzer** (`read`, `write`, `admin`) oder per optional passwortgeschütztem und zeitlich begrenztem **Freigabe-Link** teilen
 - **Klare Kennzeichnung geteilter Inhalte:** Empfänger erkennen geteilte Notizbücher, Abschnitte und Seiten direkt in der Seitenleiste und im Kopfbereich samt Eigentümer und Berechtigung
 - **Versionsverwaltung:** Automatische Schnappschüsse und benannte manuelle Versionen pro Notizbuch mit Vergleichsansicht, Seitenvorschau und Wiederherstellung einzelner Seiten oder ganzer Notizbücher (inkl. automatischer Sicherung vor jeder Wiederherstellung)
 
@@ -208,7 +209,7 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 │   │   ├── VersionHistoryModal.tsx    # Versionsverlauf, Diff-Vorschau & Wiederherstellung
 │   │   ├── TrashModal.tsx             # Papierkorb & Wiederherstellung
 │   │   ├── AccountSecurityModal.tsx   # Passwort ändern, 2FA (TOTP) & Passkeys
-│   │   ├── AdminPanel.tsx             # Benutzer, Gruppen, Datenbank, Speicher & SSO
+│   │   ├── AdminPanel.tsx             # Benutzer & Rollen (Admin/Benutzer), Datenbank, Speicher & SSO
 │   │   ├── AuthGate.tsx               # Login (Passwort, 2FA, Passkey, SSO) & Ersteinrichtung
 │   │   └── PasswordPolicyChecklist.tsx# Live-Prüfung der Passwortrichtlinien
 │   ├── engine/                        # WebAssembly-Ink-Engine & WebGPU/Canvas2D-Renderer

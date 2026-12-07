@@ -7,10 +7,8 @@ import type {
   AttachmentKind,
   DatabaseStatus,
   DirectoryUser,
-  Group,
   InkStroke,
   Notebook,
-  NotebookPermission,
   NotebookUserPermission,
   NotebookVersionDetail,
   NotebookVersionMeta,
@@ -879,14 +877,7 @@ export async function findUserBySsoSubject(subject: string): Promise<StoredUserR
 }
 
 export async function toPublicUser(row: StoredUserRow): Promise<User> {
-  const [groups, totpRow, pkCountRow] = await Promise.all([
-    activeAdapter.queryAll<{ id: string; name: string }>(
-      `SELECT g.id, g.name FROM user_groups g
-       INNER JOIN group_members gm ON gm.group_id = g.id
-       WHERE gm.user_id = ?
-       ORDER BY g.name ASC`,
-      [row.id]
-    ),
+  const [totpRow, pkCountRow] = await Promise.all([
     activeAdapter.queryOne<{ enabled: number }>(
       'SELECT enabled FROM user_totp WHERE user_id = ?',
       [row.id]
@@ -906,7 +897,6 @@ export async function toPublicUser(row: StoredUserRow): Promise<User> {
     ssoSubject: row.sso_subject,
     active: Boolean(row.active),
     createdAt: row.created_at,
-    groups,
     totpEnabled: Boolean(totpRow?.enabled),
     passkeyCount: Number(pkCountRow?.cnt ?? 0),
   };
@@ -983,84 +973,6 @@ export async function updateUser(
 export async function deleteUser(id: string): Promise<boolean> {
   const res = await activeAdapter.execute('DELETE FROM users WHERE id = ?', [id]);
   return res.changes > 0;
-}
-
-export async function listGroups(): Promise<Group[]> {
-  const rows = await activeAdapter.queryAll<{
-    id: string;
-    name: string;
-    description: string;
-    created_at: string;
-  }>('SELECT * FROM user_groups ORDER BY name ASC');
-  const members = await activeAdapter.queryAll<{ group_id: string; user_id: string }>(
-    'SELECT group_id, user_id FROM group_members'
-  );
-  const map = new Map<string, string[]>();
-  for (const m of members) {
-    const arr = map.get(m.group_id) ?? [];
-    arr.push(m.user_id);
-    map.set(m.group_id, arr);
-  }
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    description: r.description,
-    createdAt: r.created_at,
-    memberIds: map.get(r.id) ?? [],
-  }));
-}
-
-export async function createGroup(name: string, description: string): Promise<Group> {
-  const id = generateId('grp');
-  const createdAt = nowIso();
-  await activeAdapter.execute(
-    'INSERT INTO user_groups (id, name, description, created_at) VALUES (?, ?, ?, ?)',
-    [id, name.trim(), description.trim(), createdAt]
-  );
-  return { id, name: name.trim(), description: description.trim(), createdAt, memberIds: [] };
-}
-
-export async function updateGroup(
-  id: string,
-  name: string,
-  description: string
-): Promise<Group | undefined> {
-  const res = await activeAdapter.execute(
-    'UPDATE user_groups SET name = ?, description = ? WHERE id = ?',
-    [name.trim(), description.trim(), id]
-  );
-  if (res.changes === 0) return undefined;
-  const groups = await listGroups();
-  return groups.find((g) => g.id === id);
-}
-
-export async function deleteGroup(id: string): Promise<boolean> {
-  const res = await activeAdapter.execute('DELETE FROM user_groups WHERE id = ?', [id]);
-  return res.changes > 0;
-}
-
-export async function setGroupMembers(groupId: string, userIds: string[]): Promise<void> {
-  await activeAdapter.execute('DELETE FROM group_members WHERE group_id = ?', [groupId]);
-  const uniqueIds = Array.from(new Set(userIds));
-  for (const uid of uniqueIds) {
-    await activeAdapter.execute(
-      'INSERT INTO group_members (group_id, user_id) VALUES (?, ?)',
-      [groupId, uid]
-    );
-  }
-}
-
-export async function addUserToGroup(groupId: string, userId: string): Promise<void> {
-  const existing = await activeAdapter.queryOne(
-    'SELECT group_id FROM group_members WHERE group_id = ? AND user_id = ?',
-    [groupId, userId]
-  );
-  if (!existing) {
-    await activeAdapter.execute(
-      'INSERT INTO group_members (group_id, user_id) VALUES (?, ?)',
-      [groupId, userId]
-    );
-  }
 }
 
 // --- Notebooks, Sections, Pages, Blocks, Strokes ---
@@ -1150,22 +1062,12 @@ export async function getUserNotebookPermission(
   if (!nb) return null;
   if (nb.owner_id === user.id) return 'admin';
 
-  const groupPerms = await activeAdapter.queryAll<{ permission: PermissionLevel }>(
-    `SELECT np.permission FROM notebook_permissions np
-     INNER JOIN group_members gm ON gm.group_id = np.group_id
-     WHERE np.notebook_id = ? AND gm.user_id = ?`,
-    [notebookId, user.id]
-  );
-
   const directPerm = await activeAdapter.queryOne<{ permission: PermissionLevel }>(
     'SELECT permission FROM notebook_user_permissions WHERE notebook_id = ? AND user_id = ?',
     [notebookId, user.id]
   );
 
-  return maxPermission([
-    ...groupPerms.map((p) => p.permission),
-    directPerm?.permission,
-  ]);
+  return directPerm?.permission ?? null;
 }
 
 export async function getUserSectionPermission(
@@ -1239,8 +1141,6 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
       `SELECT DISTINCT n.*, u.display_name AS owner_display_name, u.username AS owner_username
        FROM notebooks n
        LEFT JOIN users u ON u.id = n.owner_id
-       LEFT JOIN notebook_permissions np ON np.notebook_id = n.id
-       LEFT JOIN group_members gm ON gm.group_id = np.group_id AND gm.user_id = ?
        LEFT JOIN notebook_user_permissions nup ON nup.notebook_id = n.id AND nup.user_id = ?
        LEFT JOIN sections s ON s.notebook_id = n.id AND s.deleted_at IS NULL
        LEFT JOIN section_user_permissions sup ON sup.section_id = s.id AND sup.user_id = ?
@@ -1249,39 +1149,22 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
        WHERE n.deleted_at IS NULL
          AND (
            n.owner_id = ?
-           OR gm.user_id IS NOT NULL
            OR nup.user_id IS NOT NULL
            OR sup.user_id IS NOT NULL
            OR pup.user_id IS NOT NULL
          )
        ORDER BY n.created_at ASC`,
-      [user.id, user.id, user.id, user.id, user.id]
+      [user.id, user.id, user.id, user.id]
     );
   }
 
   const [
-    allPerms,
-    myGroupRows,
     allUserShareCounts,
     allChildShareCounts,
     myDirectNbShareRows,
     myDirectSecShareRows,
     myDirectPageShareRows,
   ] = await Promise.all([
-    activeAdapter.queryAll<{
-      notebook_id: string;
-      group_id: string;
-      group_name: string;
-      permission: PermissionLevel;
-    }>(
-      `SELECT np.notebook_id, np.group_id, g.name AS group_name, np.permission
-       FROM notebook_permissions np
-       INNER JOIN user_groups g ON g.id = np.group_id`
-    ),
-    activeAdapter.queryAll<{ group_id: string }>(
-      'SELECT group_id FROM group_members WHERE user_id = ?',
-      [user.id]
-    ),
     activeAdapter.queryAll<{ notebook_id: string; cnt: number | string }>(
       'SELECT notebook_id, COUNT(*) AS cnt FROM notebook_user_permissions GROUP BY notebook_id'
     ),
@@ -1321,7 +1204,6 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     ),
   ]);
 
-  const myGroupIds = new Set(myGroupRows.map((g) => g.group_id));
   const userShareCountMap = new Map<string, number>();
   for (const row of allUserShareCounts) {
     userShareCountMap.set(row.notebook_id, Number(row.cnt ?? 0));
@@ -1347,35 +1229,21 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     myDirectPagePermsMap.set(row.notebook_id, arr);
   }
 
-  const permMap = new Map<string, NotebookPermission[]>();
-  for (const p of allPerms) {
-    const arr = permMap.get(p.notebook_id) ?? [];
-    arr.push({
-      notebookId: p.notebook_id,
-      groupId: p.group_id,
-      groupName: p.group_name,
-      permission: p.permission,
-    });
-    permMap.set(p.notebook_id, arr);
-  }
-
   return rows.map((r) => {
-    const groupPerms = permMap.get(r.id) ?? [];
-    const myGroupPerms = groupPerms.filter((p) => myGroupIds.has(p.groupId));
     const myDirectNbPerm = myDirectNbPermMap.get(r.id) ?? null;
     const mySecPerms = myDirectSecPermsMap.get(r.id) ?? [];
     const myPagePerms = myDirectPagePermsMap.get(r.id) ?? [];
     const isOwner = r.owner_id === user.id;
     const sharedUserCount = (userShareCountMap.get(r.id) ?? 0) + (childShareCountMap.get(r.id) ?? 0);
 
-    const hasNbShare = myDirectNbPerm !== null || myGroupPerms.length > 0;
+    const hasNbShare = myDirectNbPerm !== null;
     const hasSecShare = mySecPerms.length > 0;
     const hasPageShare = myPagePerms.length > 0;
 
     const isSharedWithMe =
       !isOwner &&
       (user.role !== 'admin' || hasNbShare || hasSecShare || hasPageShare);
-    const isSharedByMe = isOwner && (sharedUserCount > 0 || groupPerms.length > 0);
+    const isSharedByMe = isOwner && sharedUserCount > 0;
 
     let sharedScope: ShareTargetType | undefined;
     if (isSharedWithMe) {
@@ -1389,16 +1257,13 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     if (user.role === 'admin' || isOwner) {
       myPermission = 'admin';
     } else if (hasNbShare) {
-      myPermission = maxPermission([myDirectNbPerm, ...myGroupPerms.map((p) => p.permission)]);
+      myPermission = myDirectNbPerm;
     } else {
       // Partial access (section or page share): display highest effective permission on shared items
       myPermission = maxPermission([...mySecPerms, ...myPagePerms]);
     }
 
     const ownerName = r.owner_display_name?.trim() || r.owner_username || undefined;
-    const sharedGroupNames = myGroupPerms
-      .map((p) => p.groupName)
-      .filter((g): g is string => Boolean(g));
 
     return {
       id: r.id,
@@ -1411,11 +1276,9 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
       isSharedByMe,
       sharedScope,
       sharedUserCount,
-      sharedGroupNames,
       myPermission,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
-      permissions: groupPerms,
     };
   });
 }
@@ -1440,11 +1303,9 @@ export async function createNotebook(ownerId: string, name: string, color: strin
     isSharedWithMe: false,
     isSharedByMe: false,
     sharedUserCount: 0,
-    sharedGroupNames: [],
     myPermission: 'admin',
     createdAt: now,
     updatedAt: now,
-    permissions: [],
   };
 }
 
@@ -1533,19 +1394,6 @@ export async function deleteNotebook(id: string): Promise<void> {
   await activeAdapter.execute('DELETE FROM notebooks WHERE id = ?', [id]);
   await cleanupUnreferencedStoredFiles(Array.from(versionStoredNames));
   await getActiveStorageProvider().deletePrefix(notebookPrefix(id)).catch(() => {});
-}
-
-export async function setNotebookPermissions(
-  notebookId: string,
-  perms: { groupId: string; permission: PermissionLevel }[]
-): Promise<void> {
-  await activeAdapter.execute('DELETE FROM notebook_permissions WHERE notebook_id = ?', [notebookId]);
-  for (const p of perms) {
-    await activeAdapter.execute(
-      'INSERT INTO notebook_permissions (notebook_id, group_id, permission) VALUES (?, ?, ?)',
-      [notebookId, p.groupId, p.permission]
-    );
-  }
 }
 
 export async function listSections(notebookId: string): Promise<Section[]> {
@@ -2321,7 +2169,6 @@ export async function listSsoProvidersAdmin(): Promise<SsoProviderAdmin[]> {
     hasClientSecret: Boolean(r.client_secret || process.env.SSO_CLIENT_SECRET),
     scopes: r.scopes,
     autoProvision: Boolean(r.auto_provision),
-    defaultGroupId: r.default_group_id,
     enabled: Boolean(r.enabled),
     createdAt: r.created_at,
   }));
@@ -2343,7 +2190,6 @@ export async function saveSsoProvider(input: {
   clientSecret?: string;
   scopes: string;
   autoProvision: boolean;
-  defaultGroupId: string | null;
   enabled: boolean;
 }): Promise<SsoProviderAdmin> {
   const now = nowIso();
@@ -2358,7 +2204,7 @@ export async function saveSsoProvider(input: {
       `UPDATE sso_providers
        SET name = ?, provider_type = ?, issuer_url = ?, authorization_url = ?, token_url = ?,
            user_info_url = ?, client_id = ?, client_secret = ?, scopes = ?, auto_provision = ?,
-           default_group_id = ?, enabled = ?
+           default_group_id = NULL, enabled = ?
        WHERE id = ?`,
       [
         input.name.trim(),
@@ -2371,7 +2217,6 @@ export async function saveSsoProvider(input: {
         secret,
         input.scopes.trim() || 'openid profile email',
         input.autoProvision ? 1 : 0,
-        input.defaultGroupId || null,
         input.enabled ? 1 : 0,
         input.id,
       ]
@@ -2383,7 +2228,7 @@ export async function saveSsoProvider(input: {
     await activeAdapter.execute(
       `INSERT INTO sso_providers
        (id, name, provider_type, issuer_url, authorization_url, token_url, user_info_url, client_id, client_secret, scopes, auto_provision, default_group_id, enabled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       [
         id,
         input.name.trim(),
@@ -2396,7 +2241,6 @@ export async function saveSsoProvider(input: {
         (input.clientSecret || '').trim(),
         input.scopes.trim() || 'openid profile email',
         input.autoProvision ? 1 : 0,
-        input.defaultGroupId || null,
         input.enabled ? 1 : 0,
         now,
       ]
@@ -2436,7 +2280,6 @@ export async function getDatabaseStatus(): Promise<DatabaseStatus> {
     sqliteSizeBytes,
     counts: {
       users: await countTable('users'),
-      groups: await countTable('user_groups'),
       notebooks: await countTable('notebooks', 'deleted_at IS NULL'),
       sections: await countTable('sections', 'deleted_at IS NULL'),
       pages: await countTable('pages', 'deleted_at IS NULL'),

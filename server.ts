@@ -4,11 +4,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import express from 'express';
 import {
-  addUserToGroup,
   applyNotebookBackgroundColor,
   clearPageStrokes,
   configureAndMigrateStorage,
-  createGroup,
   createNotebook,
   createNotebookVersion,
   createPage,
@@ -16,7 +14,6 @@ import {
   createSection,
   createShareLink,
   createUser,
-  deleteGroup,
   deleteNotebookVersion,
   deletePageAttachment,
   deletePageBlock,
@@ -48,7 +45,6 @@ import {
   getUserPagePermission,
   getUserSectionPermission,
   initializeDatabase,
-  listGroups,
   listNotebooksForUser,
   listNotebookUserPermissions,
   listNotebookVersions,
@@ -84,8 +80,6 @@ import {
   saveStroke,
   searchAccessiblePages,
   seedInitialNotebookForAdmin,
-  setGroupMembers,
-  setNotebookPermissions,
   setTrashSettings,
   setUploadSettings,
   softDeleteNotebook,
@@ -96,7 +90,6 @@ import {
   testMariaDbConnection,
   testStorageConfig,
   toPublicUser,
-  updateGroup,
   updateNotebook,
   updatePage,
   updatePageAttachmentLayout,
@@ -968,9 +961,6 @@ async function startServer(): Promise<void> {
           authProvider: 'sso',
           ssoSubject: ssoSubjectKey,
         });
-        if (provider.default_group_id) {
-          await addUserToGroup(provider.default_group_id, created.id);
-        }
         userRow = await findUserById(created.id);
       }
 
@@ -2811,92 +2801,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.get('/api/admin/groups', requireAuth, requireAdmin, async (_req, res) => {
-    try {
-      const groups = await listGroups();
-      res.json({ groups });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  app.post('/api/admin/groups', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-      const description = typeof req.body?.description === 'string' ? req.body.description : '';
-      if (!name) {
-        res.status(400).json({ error: 'Gruppenname ist erforderlich.' });
-        return;
-      }
-      const group = await createGroup(name, description);
-      res.status(201).json({ group });
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.patch('/api/admin/groups/:id', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
-      const description = typeof req.body?.description === 'string' ? req.body.description : '';
-      if (!name) {
-        res.status(400).json({ error: 'Gruppenname ist erforderlich.' });
-        return;
-      }
-      const group = await updateGroup(req.params.id, name, description);
-      if (!group) {
-        res.status(404).json({ error: 'Gruppe nicht gefunden.' });
-        return;
-      }
-      res.json({ group });
-    } catch (err) {
-      res.status(400).json({ error: (err as Error).message });
-    }
-  });
-
-  app.put('/api/admin/groups/:id/members', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const userIds = Array.isArray(req.body?.userIds)
-        ? req.body.userIds.filter((u: unknown): u is string => typeof u === 'string')
-        : [];
-      await setGroupMembers(req.params.id, userIds);
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  app.delete('/api/admin/groups/:id', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      await deleteGroup(req.params.id);
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
-  app.put('/api/admin/notebooks/:id/permissions', requireAuth, requireAdmin, async (req, res) => {
-    try {
-      const perms = Array.isArray(req.body?.permissions)
-        ? req.body.permissions
-            .filter(
-              (p: Record<string, unknown>) =>
-                typeof p.groupId === 'string' &&
-                ['read', 'write', 'admin'].includes(String(p.permission))
-            )
-            .map((p: Record<string, unknown>) => ({
-              groupId: String(p.groupId),
-              permission: p.permission as PermissionLevel,
-            }))
-        : [];
-      await setNotebookPermissions(req.params.id, perms);
-      realtime.broadcastStructureChanged(req.params.id);
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
-    }
-  });
-
   // SSO Admin Routes
   app.get('/api/admin/sso', requireAuth, requireAdmin, async (req, res) => {
     try {
@@ -2958,7 +2862,6 @@ async function startServer(): Promise<void> {
         clientSecret: typeof b.clientSecret === 'string' ? b.clientSecret : undefined,
         scopes: String(b.scopes || 'openid profile email'),
         autoProvision: Boolean(b.autoProvision ?? true),
-        defaultGroupId: typeof b.defaultGroupId === 'string' && b.defaultGroupId ? b.defaultGroupId : null,
         enabled: Boolean(b.enabled ?? true),
       });
       res.json({ provider });

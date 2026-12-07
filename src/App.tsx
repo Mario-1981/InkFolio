@@ -123,7 +123,7 @@ export default function App() {
     notebook: Notebook;
     notebookPermission: PermissionLevel | null;
   } | null>(null);
-  const [adminInitialTab, setAdminInitialTab] = useState<'users' | 'groups' | 'database' | 'sso'>('users');
+  const [adminInitialTab, setAdminInitialTab] = useState<'users' | 'database' | 'sso'>('users');
   const [renamingItem, setRenamingItem] = useState<{
     type: TrashEntityType;
     id: string;
@@ -827,8 +827,7 @@ export default function App() {
             const canManageNb = user.role === 'admin' || nb.ownerId === user.id;
             const canRenameNb =
               canManageNb || effectiveNbPerm === 'write' || effectiveNbPerm === 'admin';
-            const sharedRecipientsTotal =
-              (nb.sharedUserCount ?? 0) + (nb.permissions?.length ?? 0);
+            const sharedRecipientsTotal = nb.sharedUserCount ?? 0;
 
             if (isRenaming) {
               return (
@@ -899,10 +898,7 @@ export default function App() {
 
             const sharedSubtitle = nb.isSharedWithMe
               ? [
-                  `${scopePrefix} von ${nb.ownerName || 'Team'}`,
-                  nb.sharedGroupNames && nb.sharedGroupNames.length > 0
-                    ? nb.sharedGroupNames[0]
-                    : null,
+                  `${scopePrefix} von ${nb.ownerName || 'Benutzer'}`,
                   PERMISSION_SHORT_LABEL[effectiveDisplayPerm],
                 ]
                   .filter(Boolean)
@@ -1617,11 +1613,7 @@ export default function App() {
                       : activeNotebook.sharedScope === 'section'
                         ? 'Geteilter Abschnitt'
                         : 'Geteiltes Notizbuch'
-                  } von ${activeNotebook.ownerName || 'Team'} (${PERMISSION_SHORT_LABEL[permission]})${
-                    activeNotebook.sharedGroupNames?.length
-                      ? ` · Gruppe: ${activeNotebook.sharedGroupNames.join(', ')}`
-                      : ''
-                  }`}
+                  } von ${activeNotebook.ownerName || 'Benutzer'} (${PERMISSION_SHORT_LABEL[permission]})`}
                   className="ml-1 px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-800/80 text-[11px] font-medium text-[#6B21A8] dark:text-purple-300 flex items-center gap-1.5 whitespace-nowrap shrink-0 hover:bg-purple-100/80 dark:hover:bg-purple-900/50 transition-colors cursor-pointer"
                 >
                   <Users className="w-3 h-3 shrink-0" />
@@ -1631,7 +1623,7 @@ export default function App() {
                       : activeNotebook.sharedScope === 'section'
                         ? 'Geteilter Abschnitt'
                         : 'Geteilt'}{' '}
-                    von {activeNotebook.ownerName || 'Team'} · {PERMISSION_SHORT_LABEL[permission]}
+                    von {activeNotebook.ownerName || 'Benutzer'} · {PERMISSION_SHORT_LABEL[permission]}
                   </span>
                 </button>
               )}
@@ -1770,9 +1762,7 @@ export default function App() {
         {view === 'admin' && user.role === 'admin' ? (
           <AdminPanel
             currentUser={user}
-            notebooks={notebooks}
             initialTab={adminInitialTab}
-            onNotebooksChanged={loadNotebooks}
             onUploadSettingsChanged={(mb) => setMaxUploadSizeMb(mb)}
             onTrashSettingsChanged={(days) => {
               setTrashRetentionDays(days);

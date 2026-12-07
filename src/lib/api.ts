@@ -7,7 +7,6 @@ import type {
 import type {
   DatabaseStatus,
   DirectoryUser,
-  Group,
   InkStroke,
   LoginResponse,
   Notebook,
@@ -574,44 +573,6 @@ export const api = {
       method: 'POST',
     }),
 
-  // Admin: Groups & Permissions
-  adminListGroups: () => request<{ groups: Group[] }>('/api/admin/groups'),
-
-  adminCreateGroup: (name: string, description: string) =>
-    request<{ group: Group }>('/api/admin/groups', {
-      method: 'POST',
-      body: JSON.stringify({ name, description }),
-    }),
-
-  adminUpdateGroup: (id: string, name: string, description: string) =>
-    request<{ group: Group }>(`/api/admin/groups/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ name, description }),
-    }),
-
-  adminSetGroupMembers: (groupId: string, userIds: string[]) =>
-    request<{ ok: boolean }>(`/api/admin/groups/${encodeURIComponent(groupId)}/members`, {
-      method: 'PUT',
-      body: JSON.stringify({ userIds }),
-    }),
-
-  adminDeleteGroup: (id: string) =>
-    request<{ ok: boolean }>(`/api/admin/groups/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
-
-  adminSetNotebookPermissions: (
-    notebookId: string,
-    permissions: { groupId: string; permission: PermissionLevel }[]
-  ) =>
-    request<{ ok: boolean }>(
-      `/api/admin/notebooks/${encodeURIComponent(notebookId)}/permissions`,
-      {
-        method: 'PUT',
-        body: JSON.stringify({ permissions }),
-      }
-    ),
-
   // Admin: SSO
   adminListSso: () =>
     request<{ providers: SsoProviderAdmin[]; callbackUrl: string }>('/api/admin/sso'),
@@ -639,7 +600,6 @@ export const api = {
     clientSecret?: string;
     scopes: string;
     autoProvision: boolean;
-    defaultGroupId: string | null;
     enabled: boolean;
   }) =>
     request<{ provider: SsoProviderAdmin }>('/api/admin/sso', {
