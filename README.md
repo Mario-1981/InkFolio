@@ -108,10 +108,9 @@
 
 ## Docker (Alpine Linux) & GitHub Container Registry
 
-InkFolio enthält ein mehrstufiges [`Dockerfile`](./Dockerfile) auf Basis von **`node:22-alpine`** (Non-Root-Benutzer `node`, `tini`, sauberes `SIGTERM`-Herunterfahren, Healthcheck unter `/api/health`) sowie eine fertige GitHub-Actions-Vorlage unter [`docker/github-workflow-docker-publish.yml`](./docker/github-workflow-docker-publish.yml).
+InkFolio enthält ein mehrstufiges [`Dockerfile`](./Dockerfile) auf Basis von **`node:22-alpine`** (Non-Root-Benutzer `node`, `tini`, sauberes `SIGTERM`-Herunterfahren, Healthcheck unter `/api/health`) sowie einen GitHub-Actions-Workflow unter [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml).
 
-- **Einmalig in GitHub aktivieren:** Kopiere den Inhalt von `docker/github-workflow-docker-publish.yml` direkt in GitHub über **Add file → Create new file** nach `.github/workflows/docker-publish.yml` (so bleibt die normale GitHub-Synchronisierung ohne speziellen `workflow`-Scope funktionsfähig).
-- Danach baut GitHub bei jedem Push auf `main`/`master`, bei einem Release-Tag (`v1.0.0`) oder per manuellem Start im Tab **Actions** automatisch Multi-Arch-Images (`linux/amd64` und `linux/arm64`) und veröffentlicht sie in der **GitHub Container Registry** (`ghcr.io/<owner>/<repo>`).
+- Bei jedem Push auf `main`/`master`, bei einem Release-Tag (`v1.0.0`) oder per manuellem Start im Tab **Actions** baut GitHub automatisch Multi-Arch-Images (`linux/amd64` und `linux/arm64`) und veröffentlicht sie in der **GitHub Container Registry** (`ghcr.io/<owner>/<repo>`).
 - Bei Pull Requests wird das Alpine-Image automatisch zur Prüfung gebaut (ohne Push).
 
 **Lokal mit Docker Compose starten:**
@@ -189,8 +188,8 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 ├── Dockerfile                         # Multi-Stage Alpine-Linux-Container (node:22-alpine)
 ├── docker-compose.yml                 # Docker-Compose-Vorlage mit persistentem Volume
 ├── .dockerignore                      # Ausschluss von lokalen Daten, Secrets & Build-Resten
-├── docker/
-│   └── github-workflow-docker-publish.yml # GitHub-Actions-Vorlage für GHCR (nach .github/workflows/ kopieren)
+├── .github/workflows/
+│   └── docker-publish.yml             # GitHub Actions: Multi-Arch Build & Push nach GHCR
 ├── server.ts                          # Express-Server, REST-API, Healthcheck & Static/Vite-Serving
 ├── server/
 │   ├── auth.ts                        # Sessions, Passwort-Hashing, Passwortrichtlinien & SSO/OIDC

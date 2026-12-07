@@ -19,6 +19,5 @@ data
 .DS_Store
 *.log
 *.md
-docker
 docker-compose.yml
 Dockerfile
