@@ -8,6 +8,7 @@ import {
   ArrowUp,
   ArrowUpToLine,
   Bold,
+  Camera,
   CheckSquare,
   ChevronDown,
   Code2,
@@ -69,8 +70,9 @@ import {
   type TextBlock,
 } from '../types.ts';
 import { inkWasmEngine } from '../engine/inkWasm.ts';
-import { DEFAULT_OSM_MAP_DATA, serializeOsmMapContent } from '../lib/osmMap.ts';
+import { getInitialOsmMapData, serializeOsmMapContent } from '../lib/osmMap.ts';
 import { OsmMapBlock } from './OsmMapBlock.tsx';
+import { CameraCaptureModal } from './CameraCaptureModal.tsx';
 import { InkSurfaceRenderer, type CameraTransform, type GraphicsBackend } from '../engine/webGpuRenderer.ts';
 import {
   TEXT_FONTS,
@@ -457,6 +459,8 @@ export function NoteCanvas({
   const [notebookBgAppliedNotice, setNotebookBgAppliedNotice] = useState(false);
   const [gpuBackend, setGpuBackend] = useState<GraphicsBackend>('canvas2d');
   const [dragOverFiles, setDragOverFiles] = useState(false);
+  const [cameraModalOpen, setCameraModalOpen] = useState(false);
+  const [autoLocateMapBlockId, setAutoLocateMapBlockId] = useState<string | null>(null);
   const ribbonRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -526,6 +530,7 @@ export function NoteCanvas({
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<InkSurfaceRenderer | null>(null);
   const activeStrokeRef = useRef<InkStroke | null>(null);
@@ -631,6 +636,45 @@ export function NoteCanvas({
   const triggerFilePicker = () => {
     if (!canEdit || !onUploadFiles) return;
     fileInputRef.current?.click();
+  };
+
+  const isMobileCameraDevice = () => {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isIosIpad =
+      /iPhone|iPad|iPod/i.test(ua) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroidOrMobile = /Android|Mobile/i.test(ua);
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    return isIosIpad || isAndroidOrMobile || isCoarsePointer;
+  };
+
+  const triggerNativeCameraPicker = () => {
+    if (!canEdit || !onUploadFiles) return;
+    cameraInputRef.current?.click();
+  };
+
+  const triggerCameraCapture = () => {
+    if (!canEdit || !onUploadFiles) return;
+    if (isMobileCameraDevice()) {
+      // On iPhone, iPad, and Android open the native system camera directly
+      cameraInputRef.current?.click();
+      return;
+    }
+    setCameraModalOpen(true);
+  };
+
+  const handleCapturedPhoto = (file: File) => {
+    if (!canEdit || !onUploadFiles) return;
+    setTool('select');
+    const offset = (blocks.length + attachments.length) * 32;
+    onUploadFiles([file], {
+      x: Math.max(24, Math.round(64 - camera.panX / camera.zoom + (offset % 140))),
+      y: Math.max(24, Math.round(80 - camera.panY / camera.zoom + (offset % 240))),
+    });
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1172,7 +1216,7 @@ export function NoteCanvas({
         : blockType === 'markdown'
           ? '# Überschrift\n\n**Fett**, *Kursiv* und `Code`\n\n- [ ] Erste Aufgabe\n- [ ] Zweiter Punkt'
           : blockType === 'map'
-            ? serializeOsmMapContent(DEFAULT_OSM_MAP_DATA)
+            ? serializeOsmMapContent(getInitialOsmMapData())
             : '';
     const newBlock: Omit<TextBlock, 'updatedAt'> = {
       id: createClientId('blk'),
@@ -1192,6 +1236,9 @@ export function NoteCanvas({
       locked: false,
       zIndex: topZ + 1,
     };
+    if (blockType === 'map') {
+      setAutoLocateMapBlockId(newBlock.id);
+    }
     setTool('select');
     onUpsertBlock(newBlock);
   };
@@ -1303,6 +1350,15 @@ export function NoteCanvas({
         ref={fileInputRef}
         type="file"
         multiple
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+      {/* Hidden native camera input for iPhone, iPad, and Android */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
         onChange={handleFileInputChange}
         className="hidden"
       />
@@ -1743,6 +1799,18 @@ export function NoteCanvas({
                               disabled={uploading}
                               onClick={() => {
                                 setActiveRibbonMenu(null);
+                                triggerCameraCapture();
+                              }}
+                              className="w-full h-9 px-2.5 rounded-lg flex items-center gap-2.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                            >
+                              <Camera className="w-4 h-4 text-[#6B21A8] dark:text-purple-400 shrink-0" />
+                              <span>Foto aufnehmen (Kamera)</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={uploading}
+                              onClick={() => {
+                                setActiveRibbonMenu(null);
                                 triggerFilePicker();
                               }}
                               className="w-full h-9 px-2.5 rounded-lg flex items-center justify-between gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
@@ -2168,6 +2236,10 @@ export function NoteCanvas({
                 darkMode={darkMode}
                 layerRank={layer.rank}
                 layerTotal={layer.total}
+                autoLocateMap={block.blockType === 'map' && block.id === autoLocateMapBlockId}
+                onAutoLocateMapHandled={() =>
+                  setAutoLocateMapBlockId((prev) => (prev === block.id ? null : prev))
+                }
                 onReorder={(action) => handleReorderWindow('block', block.id, action)}
                 onChange={onUpsertBlock}
                 onDelete={() => onDeleteBlock(block.id)}
@@ -2575,18 +2647,32 @@ export function NoteCanvas({
                   </button>
                 </div>
                 {onUploadFiles && (
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => {
-                      setMobileSheetOpen(false);
-                      triggerFilePicker();
-                    }}
-                    className="mt-2.5 w-full h-11 rounded-xl bg-[#6B21A8] text-white text-xs font-medium flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    <Paperclip className="w-4 h-4" />
-                    <span>Bild, Video, PDF oder Datei einfügen (max. {maxUploadSizeMb} MB)</span>
-                  </button>
+                  <div className="mt-2.5 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => {
+                        setMobileSheetOpen(false);
+                        triggerCameraCapture();
+                      }}
+                      className="h-11 rounded-xl bg-[#6B21A8] text-white text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Camera className="w-4 h-4 shrink-0" />
+                      <span>Foto (Kamera)</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => {
+                        setMobileSheetOpen(false);
+                        triggerFilePicker();
+                      }}
+                      className="h-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-800 dark:text-slate-100 text-xs font-medium flex items-center justify-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Paperclip className="w-4 h-4 shrink-0" />
+                      <span>Datei / Bild ({maxUploadSizeMb} MB)</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -2711,6 +2797,13 @@ export function NoteCanvas({
             </div>
           </div>
         </div>
+      )}
+      {cameraModalOpen && onUploadFiles && (
+        <CameraCaptureModal
+          onCapture={handleCapturedPhoto}
+          onFallbackNativeCamera={triggerNativeCameraPicker}
+          onClose={() => setCameraModalOpen(false)}
+        />
       )}
     </div>
   );
@@ -2961,6 +3054,8 @@ interface DraggableTextBlockProps {
   darkMode: boolean;
   layerRank: number;
   layerTotal: number;
+  autoLocateMap?: boolean;
+  onAutoLocateMapHandled?: () => void;
   onReorder: (action: WindowLayerAction) => void;
   onChange: (block: Omit<TextBlock, 'updatedAt'>) => void;
   onDelete: () => void;
@@ -2974,6 +3069,8 @@ function DraggableTextBlock({
   darkMode,
   layerRank,
   layerTotal,
+  autoLocateMap,
+  onAutoLocateMapHandled,
   onReorder,
   onChange,
   onDelete,
@@ -4035,6 +4132,8 @@ function DraggableTextBlock({
           canEdit={canEdit}
           interactive={interactive}
           disableIframePointer={isDraggingOrResizing}
+          autoLocate={autoLocateMap}
+          onAutoLocateHandled={onAutoLocateMapHandled}
           onChange={(nextContent, immediate) => {
             setContent(nextContent);
             if (immediate) {

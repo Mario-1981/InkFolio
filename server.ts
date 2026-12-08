@@ -1773,6 +1773,117 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // OpenStreetMap Nominatim reverse-geocoding proxy for GPS coordinates (authenticated, rate-limited)
+  const osmReverseTimestamps = new Map<string, number>();
+  app.get('/api/osm/reverse', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const lat = Number(req.query.lat);
+      const lon = Number(req.query.lon);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        Math.abs(lat) > 85 ||
+        Math.abs(lon) > 180
+      ) {
+        res.status(400).json({ error: 'Ungültige Koordinaten.' });
+        return;
+      }
+
+      const now = Date.now();
+      const userKey = req.user?.id ?? 'anon';
+      const lastTs = osmReverseTimestamps.get(userKey) ?? 0;
+      if (now - lastTs < 650) {
+        res.status(429).json({
+          error: 'Bitte einen kurzen Moment vor der nächsten Standort-Abfrage warten.',
+        });
+        return;
+      }
+      osmReverseTimestamps.set(userKey, now);
+      if (osmReverseTimestamps.size > 500) {
+        for (const [key, ts] of osmReverseTimestamps.entries()) {
+          if (now - ts > 60_000) osmReverseTimestamps.delete(key);
+        }
+      }
+
+      const reverseUrl = new URL('https://nominatim.openstreetmap.org/reverse');
+      reverseUrl.searchParams.set('format', 'jsonv2');
+      reverseUrl.searchParams.set('lat', String(Math.round(lat * 1_000_000) / 1_000_000));
+      reverseUrl.searchParams.set('lon', String(Math.round(lon * 1_000_000) / 1_000_000));
+      reverseUrl.searchParams.set('zoom', '16');
+      reverseUrl.searchParams.set('addressdetails', '1');
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      let upstreamRes: globalThis.Response;
+      try {
+        upstreamRes = await fetch(reverseUrl.toString(), {
+          method: 'GET',
+          redirect: 'error',
+          signal: controller.signal,
+          headers: {
+            'User-Agent': 'InkFolio/1.0 (OpenStreetMap Notebook Block)',
+            Accept: 'application/json',
+            'Accept-Language': 'de,en;q=0.8',
+          },
+        });
+      } finally {
+        clearTimeout(timeout);
+      }
+
+      if (!upstreamRes.ok) {
+        res.status(502).json({
+          error: 'OpenStreetMap-Standortauflösung derzeit nicht erreichbar.',
+        });
+        return;
+      }
+
+      const raw = (await upstreamRes.json()) as Record<string, unknown>;
+      const addr =
+        raw.address && typeof raw.address === 'object'
+          ? (raw.address as Record<string, unknown>)
+          : null;
+      const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+      const road = str(addr?.road) || str(addr?.pedestrian) || str(addr?.footway) || str(addr?.path);
+      const houseNumber = str(addr?.house_number);
+      const place =
+        str(addr?.city) ||
+        str(addr?.town) ||
+        str(addr?.village) ||
+        str(addr?.municipality) ||
+        str(addr?.suburb) ||
+        str(addr?.county);
+      const name = str(raw.name);
+
+      let label = '';
+      if (road && place) {
+        label = `${road}${houseNumber ? ` ${houseNumber}` : ''}, ${place}`;
+      } else if (name && place && name !== place) {
+        label = `${name}, ${place}`;
+      } else if (place) {
+        label = place;
+      } else if (typeof raw.display_name === 'string' && raw.display_name.trim()) {
+        label = raw.display_name
+          .split(',')
+          .slice(0, 2)
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .join(', ');
+      }
+
+      res.json({
+        label: label.slice(0, 140),
+        displayName:
+          typeof raw.display_name === 'string' ? raw.display_name.trim().slice(0, 220) : label,
+      });
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') {
+        res.status(504).json({ error: 'Zeitüberschreitung bei der Standortauflösung.' });
+        return;
+      }
+      res.status(502).json({ error: 'Standortauflösung fehlgeschlagen.' });
+    }
+  });
+
   app.post('/api/pages/:id/strokes', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const page = await getPageById(req.params.id);

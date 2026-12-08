@@ -19,8 +19,8 @@
 - **Textblöcke (Rich-Text):** Fett, Kursiv, Unterstrichen, Durchgestrichen, Schriftart, Schriftgröße, Textfarbe, Überschriften, Listen, Zitate, Links und Ausrichtung
 - **Markdown-Blöcke:** Schreiben in Markdown mit umschaltbarer Live-Vorschau
 - **Checklisten & Code-Blöcke:** Interaktive Aufgabenlisten und formatierte Code-Snippets
-- **OpenStreetMap-Kartenfelder:** Einbetten von Kartenausschnitten direkt auf der Notizbuchseite mit Ortssuche, Koordinaten- und OSM-Link-Import, Zoom, Ausschnitt-Feinjustierung, Marker-Schalter und vier Kartenstilen (*Standard*, *Radkarte*, *ÖPNV*, *Humanitär*) – inklusive direktem Überzeichnen mit Handschrift
-- **Dateien & Medien:** Drag-and-Drop oder Upload für Bilder, Videos, PDFs und allgemeine Dateianhänge
+- **OpenStreetMap-Kartenfelder:** Einbetten von Kartenausschnitten direkt auf der Notizbuchseite mit **automatischer GPS-Standortermittlung** beim Einfügen (inkl. 1-Klick-GPS-Button & automatischer Ortsnamen-Auflösung), Ortssuche, Koordinaten- und OSM-Link-Import, Zoom, Ausschnitt-Feinjustierung, Marker-Schalter und vier Kartenstilen (*Standard*, *Radkarte*, *ÖPNV*, *Humanitär*) – inklusive direktem Überzeichnen mit Handschrift
+- **Kamera, Dateien & Medien:** Direktes **Foto aufnehmen mit der Geräte-Kamera** (native Kamera auf iPhone, iPad & Android sowie Live-Webcam-Aufnahme am Desktop) sowie Drag-and-Drop oder Upload für Bilder, Videos, PDFs und allgemeine Dateianhänge *(Hinweis: Für Kamera & GPS im Selbst-Hosting ist HTTPS erforderlich)*
 - **Design & Layout pro Fenster:** Hintergrundfarbe und **Transparenz (0 %–100 %)** anpassbar, Fenster **fixieren** (gegen versehentliches Verschieben) und **Ebenen-Anordnung** (nach vorne/hinten) ändern
 
 ### Handschrift, Formen & Auswahl
@@ -203,7 +203,8 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 │   ├── types.ts                       # Gemeinsame TypeScript-Typen (Client & Server)
 │   ├── components/
 │   │   ├── NoteCanvas.tsx             # Arbeitsfläche, Inhaltsfenster, Handschrift & Formen
-│   │   ├── OsmMapBlock.tsx            # OpenStreetMap-Kartenblock mit Suche & Kartenstilen
+│   │   ├── CameraCaptureModal.tsx     # Live-Kameraaufnahme mit Vorschau & Kamerawechsel
+│   │   ├── OsmMapBlock.tsx            # OpenStreetMap-Kartenblock mit GPS, Suche & Kartenstilen
 │   │   ├── ShareModal.tsx             # Feingranulare Freigaben (Notizbuch/Abschnitt/Seite & Links)
 │   │   ├── SharedLinkView.tsx         # Ansicht für geteilte Freigabe-Links
 │   │   ├── VersionHistoryModal.tsx    # Versionsverlauf, Diff-Vorschau & Wiederherstellung

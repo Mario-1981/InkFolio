@@ -707,9 +707,13 @@ export const api = {
       method: 'POST',
     }),
 
-  // OpenStreetMap Place Search
+  // OpenStreetMap Place Search & Reverse Geocoding
   searchOsmPlaces: (query: string) =>
     request<{ results: OsmSearchResult[] }>(
       `/api/osm/search?q=${encodeURIComponent(query)}`
+    ),
+  reverseOsmLocation: (lat: number, lon: number) =>
+    request<{ label: string; displayName: string }>(
+      `/api/osm/reverse?lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lon))}`
     ),
 };

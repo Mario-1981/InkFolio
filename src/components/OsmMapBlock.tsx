@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ExternalLink,
   Loader2,
+  LocateFixed,
   MapPin,
   Minus,
   Plus,
@@ -22,6 +23,8 @@ import {
   panOsmCenter,
   parseOsmInputCoordsOrUrl,
   parseOsmMapContent,
+  requestDeviceGpsLocation,
+  saveLastGpsLocation,
   serializeOsmMapContent,
   type OsmMapBlockData,
   type OsmMapLayer,
@@ -34,6 +37,8 @@ interface OsmMapBlockProps {
   canEdit: boolean;
   interactive: boolean;
   disableIframePointer?: boolean;
+  autoLocate?: boolean;
+  onAutoLocateHandled?: () => void;
   onChange: (nextContent: string, immediate?: boolean) => void;
 }
 
@@ -43,16 +48,37 @@ export function OsmMapBlock({
   canEdit,
   interactive,
   disableIframePointer = false,
+  autoLocate = false,
+  onAutoLocateHandled,
   onChange,
 }: OsmMapBlockProps) {
   const data = useMemo(() => parseOsmMapContent(content), [content]);
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<OsmSearchResult[]>([]);
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [gpsFeedback, setGpsFeedback] = useState<{
+    kind: 'info' | 'error';
+    text: string;
+  } | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
+  const autoLocatedOnceRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const effectiveData: OsmMapBlockData = useMemo(
     () =>
@@ -68,11 +94,102 @@ export function OsmMapBlock({
   );
   const viewUrl = useMemo(() => buildOsmViewUrl(effectiveData), [effectiveData]);
 
-  const commitData = (patch: Partial<OsmMapBlockData>, immediate = true) => {
-    if (!canEdit) return;
-    const next = normalizeOsmMapData({ ...data, ...patch });
-    onChange(serializeOsmMapContent(next), immediate);
-  };
+  const commitData = useCallback(
+    (patch: Partial<OsmMapBlockData>, immediate = true) => {
+      if (!canEdit) return;
+      const next = normalizeOsmMapData({ ...dataRef.current, ...patch });
+      dataRef.current = next;
+      onChangeRef.current(serializeOsmMapContent(next), immediate);
+    },
+    [canEdit]
+  );
+
+  const handleLocateMe = useCallback(
+    async (isAutomatic = false) => {
+      if (!canEdit || locatingGps) return;
+      setLocatingGps(true);
+      setGpsFeedback({ kind: 'info', text: 'GPS-Position wird ermittelt…' });
+      setSearchError(null);
+
+      try {
+        const pos = await requestDeviceGpsLocation(isAutomatic ? 9000 : 12000);
+        if (!mountedRef.current) return;
+
+        const coordFallback = `${pos.lat.toFixed(4)}, ${pos.lon.toFixed(4)}`;
+        commitData(
+          {
+            lat: pos.lat,
+            lon: pos.lon,
+            zoom: 16,
+            label: coordFallback,
+            showMarker: true,
+          },
+          true
+        );
+        saveLastGpsLocation(pos.lat, pos.lon, coordFallback);
+
+        // Try to resolve a human-readable street/city name via backend Nominatim proxy
+        try {
+          const rev = await api.reverseOsmLocation(pos.lat, pos.lon);
+          if (!mountedRef.current) return;
+          if (rev.label) {
+            commitData(
+              {
+                lat: pos.lat,
+                lon: pos.lon,
+                zoom: 16,
+                label: rev.label,
+                showMarker: true,
+              },
+              true
+            );
+            saveLastGpsLocation(pos.lat, pos.lon, rev.label);
+          }
+        } catch {
+          // Keep coordinates if reverse geocoding is unavailable
+        }
+
+        if (mountedRef.current) {
+          const accText =
+            pos.accuracyMeters !== null && pos.accuracyMeters > 0
+              ? ` (±${pos.accuracyMeters} m)`
+              : '';
+          setGpsFeedback({
+            kind: 'info',
+            text: `Aktuelle GPS-Position übernommen${accText}`,
+          });
+          setTimeout(() => {
+            if (mountedRef.current) {
+              setGpsFeedback((prev) => (prev?.kind === 'info' ? null : prev));
+            }
+          }, 4000);
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        const message =
+          (err as Error).message || 'GPS-Position konnte nicht ermittelt werden.';
+        setGpsFeedback({
+          kind: 'error',
+          text: isAutomatic
+            ? `${message} Du kannst den Ort auch unter „Ort & Optionen“ suchen.`
+            : message,
+        });
+      } finally {
+        if (mountedRef.current) {
+          setLocatingGps(false);
+        }
+      }
+    },
+    [canEdit, commitData, locatingGps]
+  );
+
+  // Automatically locate via GPS when a brand-new map block is inserted
+  useEffect(() => {
+    if (!autoLocate || !canEdit || autoLocatedOnceRef.current) return;
+    autoLocatedOnceRef.current = true;
+    onAutoLocateHandled?.();
+    void handleLocateMe(true);
+  }, [autoLocate, canEdit, handleLocateMe, onAutoLocateHandled]);
 
   const handleSearchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -109,7 +226,9 @@ export function OsmMapBlock({
       const res = await api.searchOsmPlaces(q);
       setSearchResults(res.results);
       if (res.results.length === 0) {
-        setSearchError('Kein passender Ort gefunden. Tipp: Auch Koordinaten (z. B. 48.137, 11.575) funktionieren.');
+        setSearchError(
+          'Kein passender Ort gefunden. Tipp: Auch Koordinaten (z. B. 48.137, 11.575) funktionieren.'
+        );
       }
     } catch (err) {
       setSearchError((err as Error).message || 'Ortssuche fehlgeschlagen.');
@@ -132,6 +251,7 @@ export function OsmMapBlock({
     );
     setSearchResults([]);
     setSearchError(null);
+    setGpsFeedback(null);
   };
 
   const handlePan = (dxFraction: number, dyFraction: number) => {
@@ -179,7 +299,8 @@ export function OsmMapBlock({
               {effectiveData.label || 'OpenStreetMap-Ausschnitt'}
             </div>
             <div className="text-[10px] opacity-65 font-mono tabular-nums truncate">
-              {effectiveData.lat.toFixed(5)}, {effectiveData.lon.toFixed(5)} · Zoom {effectiveData.zoom}
+              {effectiveData.lat.toFixed(5)}, {effectiveData.lon.toFixed(5)} · Zoom{' '}
+              {effectiveData.zoom}
             </div>
           </div>
         </div>
@@ -187,6 +308,22 @@ export function OsmMapBlock({
         <div className="flex items-center gap-1 shrink-0">
           {canEdit && interactive && (
             <>
+              <button
+                type="button"
+                onClick={() => void handleLocateMe(false)}
+                disabled={locatingGps}
+                title="Aktuelle GPS-Position verwenden"
+                aria-label="Aktuelle GPS-Position verwenden"
+                className="h-6 px-2 rounded-lg text-[11px] font-medium flex items-center gap-1 border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/70 text-slate-700 dark:text-slate-200 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+              >
+                {locatingGps ? (
+                  <Loader2 className="w-3 h-3 animate-spin text-[#6B21A8] dark:text-purple-400" />
+                ) : (
+                  <LocateFixed className="w-3 h-3" />
+                )}
+                <span className="hidden sm:inline">GPS</span>
+              </button>
+
               <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden bg-white/80 dark:bg-slate-900/70">
                 <button
                   type="button"
@@ -238,14 +375,59 @@ export function OsmMapBlock({
         </div>
       </div>
 
+      {/* Inline GPS status or error banner */}
+      {gpsFeedback && (
+        <div
+          className={`flex items-start justify-between gap-2 px-2.5 py-1.5 rounded-lg text-[11px] border ${
+            gpsFeedback.kind === 'error'
+              ? 'bg-amber-50/90 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/60 text-amber-900 dark:text-amber-200'
+              : 'bg-purple-50/90 dark:bg-purple-950/30 border-purple-200 dark:border-purple-900/60 text-purple-900 dark:text-purple-200'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {locatingGps ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+            ) : (
+              <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span className="leading-snug">{gpsFeedback.text}</span>
+          </div>
+          {!locatingGps && (
+            <button
+              type="button"
+              onClick={() => setGpsFeedback(null)}
+              aria-label="Hinweis schließen"
+              className="opacity-60 hover:opacity-100 shrink-0 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Collapsible Search & Map Options Panel */}
       {canEdit && interactive && settingsOpen && (
         <div className="p-2.5 rounded-xl bg-slate-50/95 dark:bg-[#111318]/95 border border-slate-200 dark:border-slate-700/80 space-y-2.5 text-slate-800 dark:text-slate-100 select-text">
-          {/* Place / Coords / OSM URL Search */}
+          {/* Place / Coords / OSM URL Search + One-Tap GPS */}
           <form onSubmit={handleSearchSubmit} className="space-y-1.5">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
-              Ort suchen, Koordinaten (Breite, Länge) oder OpenStreetMap-Link
-            </label>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                Ort suchen, Koordinaten (Breite, Länge) oder OpenStreetMap-Link
+              </label>
+              <button
+                type="button"
+                disabled={locatingGps}
+                onClick={() => void handleLocateMe(false)}
+                className="h-6 px-2 rounded-md border border-purple-200 dark:border-purple-800/70 bg-purple-50 dark:bg-purple-950/40 text-[11px] font-medium text-[#6B21A8] dark:text-purple-300 hover:bg-purple-100 dark:hover:bg-purple-950/70 disabled:opacity-50 flex items-center gap-1 cursor-pointer"
+              >
+                {locatingGps ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <LocateFixed className="w-3 h-3" />
+                )}
+                <span>Mein Standort (GPS)</span>
+              </button>
+            </div>
             <div className="flex items-center gap-1.5">
               <div className="relative flex-1 min-w-0">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -348,7 +530,9 @@ export function OsmMapBlock({
           {/* Fine-tune Pan, Zoom, Height & Marker */}
           <div className="flex items-center justify-between gap-3 flex-wrap pt-0.5">
             <div className="flex items-center gap-1">
-              <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">Ausschnitt:</span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+                Ausschnitt:
+              </span>
               <button
                 type="button"
                 onClick={() => handlePan(-0.25, 0)}

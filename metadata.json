@@ -1,6 +1,9 @@
 {
   "name": "InkFolio",
   "description": "Kollaborative Notizbuch-Webapp mit Echtzeit-Synchronisierung, Touchscreen-Handschrift über WebAssembly & WebGPU, Markdown, SQLite/MariaDB-Datenbank, Benutzer-/Gruppenverwaltung und SSO.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
   "majorCapabilities": []
 }

@@ -251,3 +251,124 @@ export function parseOsmInputCoordsOrUrl(
 
   return null;
 }
+
+const LAST_GPS_STORAGE_KEY = 'inkfolio_last_gps_location';
+
+export interface CachedGpsLocation {
+  lat: number;
+  lon: number;
+  label?: string;
+  updatedAt: number;
+}
+
+export function getLastGpsLocation(): CachedGpsLocation | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_GPS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedGpsLocation>;
+    const lat = Number(parsed?.lat);
+    const lon = Number(parsed?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85 || Math.abs(lon) > 180) {
+      return null;
+    }
+    return {
+      lat: roundCoord(lat),
+      lon: roundCoord(lon),
+      label: typeof parsed.label === 'string' ? parsed.label.trim().slice(0, 140) : undefined,
+      updatedAt: Number(parsed.updatedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastGpsLocation(lat: number, lon: number, label?: string): void {
+  try {
+    const payload: CachedGpsLocation = {
+      lat: roundCoord(clamp(lat, -85, 85)),
+      lon: roundCoord(clamp(lon, -180, 180)),
+      label: label?.trim().slice(0, 140),
+      updatedAt: Date.now(),
+    };
+    window.localStorage.setItem(LAST_GPS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private mode failures
+  }
+}
+
+export function getInitialOsmMapData(): OsmMapBlockData {
+  const cached = getLastGpsLocation();
+  if (cached) {
+    return normalizeOsmMapData({
+      ...DEFAULT_OSM_MAP_DATA,
+      lat: cached.lat,
+      lon: cached.lon,
+      zoom: 15,
+      label: cached.label || `${cached.lat.toFixed(4)}, ${cached.lon.toFixed(4)}`,
+      showMarker: true,
+    });
+  }
+  return { ...DEFAULT_OSM_MAP_DATA };
+}
+
+export interface GpsPositionResult {
+  lat: number;
+  lon: number;
+  accuracyMeters: number | null;
+}
+
+export function requestDeviceGpsLocation(timeoutMs = 10000): Promise<GpsPositionResult> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !('geolocation' in navigator) || !navigator.geolocation) {
+      reject(new Error('Standortermittlung (GPS) wird von diesem Browser nicht unterstützt.'));
+      return;
+    }
+    if (!window.isSecureContext) {
+      reject(
+        new Error(
+          'GPS benötigt eine sichere HTTPS-Verbindung (oder localhost). Bitte die App über HTTPS öffnen.'
+        )
+      );
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = roundCoord(clamp(pos.coords.latitude, -85, 85));
+        const lon = roundCoord(clamp(pos.coords.longitude, -180, 180));
+        const accuracy = Number.isFinite(pos.coords.accuracy)
+          ? Math.round(pos.coords.accuracy)
+          : null;
+        resolve({ lat, lon, accuracyMeters: accuracy });
+      },
+      (err) => {
+        if (err.code === err.PERMISSION_DENIED) {
+          reject(
+            new Error(
+              'Standortzugriff wurde abgelehnt. Bitte GPS/Standort für diese Seite in den Browser-Einstellungen erlauben.'
+            )
+          );
+          return;
+        }
+        if (err.code === err.TIMEOUT) {
+          reject(
+            new Error(
+              'GPS-Position konnte nicht rechtzeitig ermittelt werden. Bitte erneut tippen oder Ort manuell suchen.'
+            )
+          );
+          return;
+        }
+        reject(
+          new Error(
+            'Aktuelle GPS-Position ist derzeit nicht verfügbar. Bitte Ortungsdienste prüfen.'
+          )
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: timeoutMs,
+        maximumAge: 60_000,
+      }
+    );
+  });
+}
