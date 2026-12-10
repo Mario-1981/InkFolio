@@ -2675,7 +2675,7 @@ async function startServer(): Promise<void> {
           res.status(403).json({ error: 'Keine Berechtigung zum Widerrufen.' });
           return;
         }
-      } else if (existing.created_by !== req.user!.id && req.user!.role !== 'admin') {
+      } else if (existing.created_by !== req.user!.id) {
         res.status(403).json({ error: 'Keine Berechtigung zum Widerrufen.' });
         return;
       }

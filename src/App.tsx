@@ -887,20 +887,13 @@ export default function App() {
         {(() => {
           const ownNotebooks = notebooks.filter((nb) => nb.ownerId === user.id);
           const sharedWithMeNotebooks = notebooks.filter((nb) => nb.isSharedWithMe);
-          const otherAdminNotebooks = notebooks.filter(
-            (nb) => nb.ownerId !== user.id && !nb.isSharedWithMe
-          );
-          const showGroupHeaders =
-            sharedWithMeNotebooks.length > 0 || otherAdminNotebooks.length > 0;
+          const showGroupHeaders = sharedWithMeNotebooks.length > 0;
 
           const renderNotebookItem = (nb: Notebook) => {
             const active = nb.id === activeNotebookId;
             const isRenaming = renamingItem?.type === 'notebook' && renamingItem.id === nb.id;
             const hasFullNbPerm =
-              user.role === 'admin' ||
-              nb.ownerId === user.id ||
-              !nb.isSharedWithMe ||
-              nb.sharedScope === 'notebook';
+              nb.ownerId === user.id || !nb.isSharedWithMe || nb.sharedScope === 'notebook';
             const effectiveNbPerm: PermissionLevel | null = active
               ? notebookPermission
               : hasFullNbPerm
@@ -908,9 +901,8 @@ export default function App() {
                 : null;
             const effectiveDisplayPerm: PermissionLevel =
               (active ? permission : nb.myPermission) ?? 'read';
-            const canManageNb = user.role === 'admin' || nb.ownerId === user.id;
-            const canRenameNb =
-              canManageNb || effectiveNbPerm === 'write' || effectiveNbPerm === 'admin';
+            const canManageNb = nb.ownerId === user.id || effectiveNbPerm === 'admin';
+            const canRenameNb = canManageNb || effectiveNbPerm === 'write';
             const sharedRecipientsTotal = nb.sharedUserCount ?? 0;
 
             if (isRenaming) {
@@ -1149,15 +1141,6 @@ export default function App() {
                     <span>Mit mir geteilt ({sharedWithMeNotebooks.length})</span>
                   </div>
                   {sharedWithMeNotebooks.map(renderNotebookItem)}
-                </div>
-              )}
-
-              {otherAdminNotebooks.length > 0 && (
-                <div className="space-y-0.5">
-                  <div className="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-                    Weitere Notizbücher ({otherAdminNotebooks.length})
-                  </div>
-                  {otherAdminNotebooks.map(renderNotebookItem)}
                 </div>
               )}
             </div>

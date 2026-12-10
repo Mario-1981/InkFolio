@@ -1189,7 +1189,6 @@ export async function getUserNotebookPermission(
   user: User,
   notebookId: string
 ): Promise<PermissionLevel | null> {
-  if (user.role === 'admin') return 'admin';
   const nb = await activeAdapter.queryOne<{ owner_id: string }>(
     'SELECT owner_id FROM notebooks WHERE id = ?',
     [notebookId]
@@ -1251,7 +1250,7 @@ export async function getUserPagePermission(
 }
 
 export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
-  let rows: {
+  const rows = await activeAdapter.queryAll<{
     id: string;
     name: string;
     color: string;
@@ -1261,37 +1260,25 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     owner_username?: string | null;
     created_at: string;
     updated_at: string;
-  }[];
-
-  if (user.role === 'admin') {
-    rows = await activeAdapter.queryAll(
-      `SELECT n.*, u.display_name AS owner_display_name, u.username AS owner_username
-       FROM notebooks n
-       LEFT JOIN users u ON u.id = n.owner_id
-       WHERE n.deleted_at IS NULL
-       ORDER BY n.created_at ASC`
-    );
-  } else {
-    rows = await activeAdapter.queryAll(
-      `SELECT DISTINCT n.*, u.display_name AS owner_display_name, u.username AS owner_username
-       FROM notebooks n
-       LEFT JOIN users u ON u.id = n.owner_id
-       LEFT JOIN notebook_user_permissions nup ON nup.notebook_id = n.id AND nup.user_id = ?
-       LEFT JOIN sections s ON s.notebook_id = n.id AND s.deleted_at IS NULL
-       LEFT JOIN section_user_permissions sup ON sup.section_id = s.id AND sup.user_id = ?
-       LEFT JOIN pages p ON p.section_id = s.id AND p.deleted_at IS NULL
-       LEFT JOIN page_user_permissions pup ON pup.page_id = p.id AND pup.user_id = ?
-       WHERE n.deleted_at IS NULL
-         AND (
-           n.owner_id = ?
-           OR nup.user_id IS NOT NULL
-           OR sup.user_id IS NOT NULL
-           OR pup.user_id IS NOT NULL
-         )
-       ORDER BY n.created_at ASC`,
-      [user.id, user.id, user.id, user.id]
-    );
-  }
+  }>(
+    `SELECT DISTINCT n.*, u.display_name AS owner_display_name, u.username AS owner_username
+     FROM notebooks n
+     LEFT JOIN users u ON u.id = n.owner_id
+     LEFT JOIN notebook_user_permissions nup ON nup.notebook_id = n.id AND nup.user_id = ?
+     LEFT JOIN sections s ON s.notebook_id = n.id AND s.deleted_at IS NULL
+     LEFT JOIN section_user_permissions sup ON sup.section_id = s.id AND sup.user_id = ?
+     LEFT JOIN pages p ON p.section_id = s.id AND p.deleted_at IS NULL
+     LEFT JOIN page_user_permissions pup ON pup.page_id = p.id AND pup.user_id = ?
+     WHERE n.deleted_at IS NULL
+       AND (
+         n.owner_id = ?
+         OR nup.user_id IS NOT NULL
+         OR sup.user_id IS NOT NULL
+         OR pup.user_id IS NOT NULL
+       )
+     ORDER BY n.created_at ASC`,
+    [user.id, user.id, user.id, user.id]
+  );
 
   const [
     allUserShareCounts,
@@ -1375,9 +1362,7 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     const hasSecShare = mySecPerms.length > 0;
     const hasPageShare = myPagePerms.length > 0;
 
-    const isSharedWithMe =
-      !isOwner &&
-      (user.role !== 'admin' || hasNbShare || hasSecShare || hasPageShare);
+    const isSharedWithMe = !isOwner;
     const isSharedByMe = isOwner && sharedUserCount > 0;
 
     let sharedScope: ShareTargetType | undefined;
@@ -1389,7 +1374,7 @@ export async function listNotebooksForUser(user: User): Promise<Notebook[]> {
     }
 
     let myPermission: PermissionLevel | null = null;
-    if (user.role === 'admin' || isOwner) {
+    if (isOwner) {
       myPermission = 'admin';
     } else if (hasNbShare) {
       myPermission = myDirectNbPerm;
@@ -1623,9 +1608,7 @@ export async function listSectionsForUser(
       const directSecPerm = mySecPermMap.get(sec.id) ?? null;
       const effectiveSecPerm = maxPermission([nbPerm, directSecPerm]);
       const sharedUserCount = secShareCountMap.get(sec.id) ?? 0;
-      const isSharedWithMe =
-        !isOwner &&
-        (user.role !== 'admin' || directSecPerm !== null || pageSharedSectionIds.has(sec.id));
+      const isSharedWithMe = !isOwner;
       let sharedScope: 'notebook' | 'section' | 'page' | undefined;
       if (!isOwner && nbPerm !== null) {
         sharedScope = directSecPerm ? 'section' : 'notebook';
@@ -1828,8 +1811,7 @@ export async function listPagesForUser(
       const directPagePerm = myPagePermMap.get(pg.id) ?? null;
       const effectivePagePerm = maxPermission([secPerm, directPagePerm]);
       const sharedUserCount = pageShareCountMap.get(pg.id) ?? 0;
-      const isSharedWithMe =
-        !isOwner && (user.role !== 'admin' || directPagePerm !== null || secPerm !== null);
+      const isSharedWithMe = !isOwner;
       let sharedScope: 'notebook' | 'section' | 'page' | undefined;
       if (!isOwner) {
         if (directPagePerm && secPerm === null) sharedScope = 'page';
@@ -2222,7 +2204,7 @@ export async function searchAccessiblePages(
 
   const fullAccessNbIds = new Set(
     notebooks
-      .filter((n) => user.role === 'admin' || n.ownerId === user.id || n.sharedScope === 'notebook')
+      .filter((n) => n.ownerId === user.id || n.sharedScope === 'notebook')
       .map((n) => n.id)
   );
   const sharedSecIds = new Set(mySecShares.map((s) => s.section_id));
