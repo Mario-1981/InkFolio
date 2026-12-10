@@ -267,6 +267,7 @@ export interface SsoAuthPolicy {
 
 export interface DatabaseStatus {
   activeEngine: 'sqlite' | 'mariadb';
+  configuredEngineEnv: 'sqlite' | 'mariadb' | 'auto';
   sqlitePath: string;
   sqliteSizeBytes: number;
   counts: {
@@ -287,7 +288,6 @@ export interface DatabaseStatus {
     hasPassword: boolean;
     configuredViaEnv: boolean;
   };
-  fallbackWarning?: string | null;
 }
 
 export interface PresenceUser {

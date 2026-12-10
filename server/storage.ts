@@ -216,10 +216,32 @@ export function renderPageMarkdown(
 
 // ---------- Default / Env Config Helpers ----------
 
+function hasCompleteS3EnvConfig(): boolean {
+  return Boolean(
+    (process.env.S3_BUCKET || '').trim() &&
+      (process.env.S3_ACCESS_KEY_ID || '').trim() &&
+      (process.env.S3_SECRET_ACCESS_KEY || '').trim()
+  );
+}
+
+function hasCompleteWebDavEnvConfig(): boolean {
+  return Boolean((process.env.WEBDAV_URL || '').trim());
+}
+
 export function createDefaultStorageConfig(): StoredStorageConfig {
   const envDriver = (process.env.STORAGE_DRIVER || '').trim().toLowerCase();
-  const driver: StorageDriverType =
-    envDriver === 's3' || envDriver === 'webdav' ? envDriver : 'local';
+  let driver: StorageDriverType = 'local';
+  if (envDriver === 's3') {
+    driver = 's3';
+  } else if (envDriver === 'webdav') {
+    driver = 'webdav';
+  } else if (envDriver === 'local') {
+    driver = 'local';
+  } else if (hasCompleteS3EnvConfig()) {
+    driver = 's3';
+  } else if (hasCompleteWebDavEnvConfig()) {
+    driver = 'webdav';
+  }
 
   let localSubdir = 'storage';
   try {
@@ -253,10 +275,10 @@ export function createDefaultStorageConfig(): StoredStorageConfig {
 
 export function isStorageEnvControlled(): boolean {
   const envDriver = (process.env.STORAGE_DRIVER || '').trim().toLowerCase();
-  return (
-    (envDriver === 's3' && Boolean(process.env.S3_BUCKET && process.env.S3_ACCESS_KEY_ID)) ||
-    (envDriver === 'webdav' && Boolean(process.env.WEBDAV_URL))
-  );
+  if (envDriver === 's3' || envDriver === 'webdav' || envDriver === 'local') {
+    return true;
+  }
+  return hasCompleteS3EnvConfig() || hasCompleteWebDavEnvConfig();
 }
 
 export function toPublicStorageConfig(cfg: StoredStorageConfig): StorageConfigPublic {
@@ -331,7 +353,6 @@ export class LocalFolderStorageProvider implements StorageProvider {
 
   constructor(localSubdir: string) {
     this.rootDir = resolveLocalStorageRoot(localSubdir);
-    fs.mkdirSync(this.rootDir, { recursive: true });
   }
 
   private resolveKeyPath(key: string): string {
@@ -1905,6 +1926,49 @@ class UnencryptedRemoteGuardProvider implements StorageProvider {
 
   testConnection(): Promise<{ ok: boolean; details: string }> {
     return this.inner.testConnection();
+  }
+}
+
+export class StorageUnavailableProvider implements StorageProvider {
+  readonly driver: StorageDriverType;
+  readonly encrypted = false;
+  private readonly reason: string;
+
+  constructor(driver: StorageDriverType, reason: string) {
+    this.driver = driver;
+    this.reason = reason;
+  }
+
+  async putObject(): Promise<void> {
+    throw new Error(this.reason);
+  }
+
+  async getObject(): Promise<Buffer | null> {
+    return null;
+  }
+
+  async getObjectRange(): Promise<StorageRangeResult | null> {
+    return null;
+  }
+
+  async headObject(): Promise<StorageObjectHead | null> {
+    return null;
+  }
+
+  async deleteObject(): Promise<void> {
+    throw new Error(this.reason);
+  }
+
+  async listPrefix(): Promise<StorageEntryInfo[]> {
+    return [];
+  }
+
+  async deletePrefix(): Promise<number> {
+    return 0;
+  }
+
+  async testConnection(): Promise<{ ok: boolean; details: string }> {
+    throw new Error(this.reason);
   }
 }
 

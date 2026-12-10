@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   Cloud,
   Copy,
@@ -124,15 +125,10 @@ export function AdminPanel({
   const [resetPwdUserId, setResetPwdUserId] = useState<string | null>(null);
   const [resetPwdValue, setResetPwdValue] = useState('');
 
-  // MariaDB form
-  const [mariaHost, setMariaHost] = useState('');
-  const [mariaPort, setMariaPort] = useState(3306);
-  const [mariaDb, setMariaDb] = useState('inkfolio');
-  const [mariaUser, setMariaUser] = useState('');
-  const [mariaPassword, setMariaPassword] = useState('');
-  const [mariaSsl, setMariaSsl] = useState(false);
+  // Database migration state (DB engine & credentials are managed strictly via ENV)
   const [dbBusy, setDbBusy] = useState(false);
   const [migrationReport, setMigrationReport] = useState<Record<string, number> | null>(null);
+  const [migrationDirection, setMigrationDirection] = useState<'to-mariadb' | 'to-sqlite' | null>(null);
 
   // Pluggable Folder Storage (Local / S3 / WebDAV)
   const [storageStatus, setStorageStatus] = useState<StorageStatus | null>(null);
@@ -206,12 +202,6 @@ export function AdminPanel({
       setMaxUploadSizeMb(upRes.maxUploadSizeMb);
       setTrashRetentionDays(trRes.retentionDays);
       applyStorageStatusToForm(stRes.status);
-
-      if (dRes.status.mariadbConfig.host) setMariaHost(dRes.status.mariadbConfig.host);
-      if (dRes.status.mariadbConfig.port) setMariaPort(dRes.status.mariadbConfig.port);
-      if (dRes.status.mariadbConfig.database) setMariaDb(dRes.status.mariadbConfig.database);
-      if (dRes.status.mariadbConfig.user) setMariaUser(dRes.status.mariadbConfig.user);
-      setMariaSsl(dRes.status.mariadbConfig.ssl);
     } catch (err) {
       setNotice({ kind: 'err', text: (err as Error).message });
     } finally {
@@ -310,20 +300,13 @@ export function AdminPanel({
     }
   };
 
-  // --- Database & MariaDB handlers ---
+  // --- Database migration handlers (credentials & active engine strictly via ENV) ---
   const handleTestMariaDb = async () => {
     setDbBusy(true);
     setNotice(null);
     try {
-      const res = await api.adminTestMariaDb({
-        host: mariaHost,
-        port: mariaPort,
-        database: mariaDb,
-        user: mariaUser,
-        password: mariaPassword,
-        ssl: mariaSsl,
-      });
-      showOk(`Verbindung erfolgreich! Server-Version: ${res.version}`);
+      const res = await api.adminTestMariaDb();
+      showOk(`Verbindung zu ENV-MariaDB erfolgreich! Server-Version: ${res.version}`);
     } catch (err) {
       showErr((err as Error).message);
     } finally {
@@ -335,20 +318,14 @@ export function AdminPanel({
     setDbBusy(true);
     setNotice(null);
     try {
-      const res = await api.adminMigrateToMariaDb({
-        host: mariaHost,
-        port: mariaPort,
-        database: mariaDb,
-        user: mariaUser,
-        password: mariaPassword,
-        ssl: mariaSsl,
-      });
+      const res = await api.adminMigrateToMariaDb();
       setDbStatus(res.status);
       setMigrationReport(res.migratedRows);
-      setMariaPassword('');
-      showOk(`Migration zu MariaDB (${res.serverVersion}) abgeschlossen und aktiviert.`);
+      setMigrationDirection('to-mariadb');
+      showOk(
+        `Daten erfolgreich von SQLite nach MariaDB (${res.serverVersion}) übertragen. Setze jetzt DB_ENGINE=mariadb in den Umgebungsvariablen und starte den Container neu.`
+      );
       await loadAll();
-      onAuthConfigChanged?.();
     } catch (err) {
       showErr((err as Error).message);
     } finally {
@@ -356,40 +333,18 @@ export function AdminPanel({
     }
   };
 
-  const handleConnectMariaDb = async () => {
+  const handleMigrateSqlite = async () => {
     setDbBusy(true);
     setNotice(null);
     try {
-      const res = await api.adminConnectMariaDb({
-        host: mariaHost,
-        port: mariaPort,
-        database: mariaDb,
-        user: mariaUser,
-        password: mariaPassword,
-        ssl: mariaSsl,
-      });
+      const res = await api.adminMigrateToSqlite();
       setDbStatus(res.status);
-      setMariaPassword('');
+      setMigrationReport(res.migratedRows);
+      setMigrationDirection('to-sqlite');
       showOk(
-        `Mit bestehender MariaDB (${res.serverVersion}) verbunden. Alle gespeicherten Einstellungen und Daten in MariaDB bleiben unverändert.`
+        `Daten erfolgreich von MariaDB nach SQLite (${res.sqlitePath}) übertragen. Setze jetzt DB_ENGINE=sqlite in den Umgebungsvariablen und starte den Container neu.`
       );
       await loadAll();
-      onAuthConfigChanged?.();
-    } catch (err) {
-      showErr((err as Error).message);
-    } finally {
-      setDbBusy(false);
-    }
-  };
-
-  const handleSwitchSqlite = async () => {
-    setDbBusy(true);
-    try {
-      const res = await api.adminSwitchToSqlite();
-      setDbStatus(res.status);
-      showOk('Aktive Datenbank wurde zurück auf SQLite umgestellt.');
-      await loadAll();
-      onAuthConfigChanged?.();
     } catch (err) {
       showErr((err as Error).message);
     } finally {
@@ -1013,15 +968,6 @@ export function AdminPanel({
         {/* ==================== DATABASE & STORAGE TAB ==================== */}
         {tab === 'database' && dbStatus && (
           <div className="mt-6 space-y-6">
-            {dbStatus.fallbackWarning && (
-              <div
-                role="alert"
-                className="px-4 py-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-sm text-amber-900 dark:text-amber-200"
-              >
-                <p className="font-semibold">Hinweis zur Datenbank-Wiederherstellung</p>
-                <p className="text-xs mt-1 leading-relaxed">{dbStatus.fallbackWarning}</p>
-              </div>
-            )}
 
             {storageStatus?.initWarning && (
               <div
@@ -1243,7 +1189,7 @@ export function AdminPanel({
                           {
                             id: 'local',
                             title: 'Lokaler Speicher',
-                            desc: 'Ordnerstruktur direkt auf dem Server (data/storage)',
+                            desc: 'Nur wenn kein externer Speicher (S3/WebDAV) konfiguriert ist (z. B. mit SQLite)',
                             icon: HardDrive,
                           },
                           {
@@ -1508,14 +1454,19 @@ export function AdminPanel({
             <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
               <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
                 <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Aktive Datenbank-Engine</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Aktive Datenbank-Engine</p>
+                    <span className="text-[11px] font-mono px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                      ENV: DB_ENGINE={dbStatus.configuredEngineEnv}
+                    </span>
+                  </div>
                   <h2 className="font-display text-xl font-semibold text-slate-900 dark:text-white mt-0.5">
-                    {dbStatus.activeEngine === 'sqlite' ? 'SQLite (Standard)' : 'MariaDB (Aktiv)'}
+                    {dbStatus.activeEngine === 'sqlite' ? 'SQLite' : 'MariaDB'}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono mt-1 tabular-nums">
                     {dbStatus.activeEngine === 'sqlite'
                       ? `${dbStatus.sqlitePath} · ${formatBytes(dbStatus.sqliteSizeBytes)}`
-                      : `${dbStatus.mariadbConfig.user}@${dbStatus.mariadbConfig.host}:${dbStatus.mariadbConfig.port}/${dbStatus.mariadbConfig.database}`}
+                      : `${dbStatus.mariadbConfig.user}@${dbStatus.mariadbConfig.host}:${dbStatus.mariadbConfig.port}/${dbStatus.mariadbConfig.database}${dbStatus.mariadbConfig.ssl ? ' (TLS/SSL)' : ''}`}
                   </p>
                 </div>
 
@@ -1528,16 +1479,6 @@ export function AdminPanel({
                     <Download className="w-4 h-4" />
                     <span>MariaDB SQL-Dump exportieren</span>
                   </button>
-                  {dbStatus.activeEngine === 'mariadb' && (
-                    <button
-                      type="button"
-                      disabled={dbBusy}
-                      onClick={handleSwitchSqlite}
-                      className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
-                    >
-                      Zurück zu SQLite
-                    </button>
-                  )}
                 </div>
               </div>
 
@@ -1696,127 +1637,116 @@ export function AdminPanel({
               </p>
             </form>
 
-            <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-6">
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Migration von SQLite zu MariaDB
-              </h2>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 mb-5">
-                Verbinde einen MariaDB-Server, teste den Zugriff und übertrage anschließend das
-                vollständige Schema sowie alle bestehenden Benutzer, Notizbücher und
-                Handschrift-Striche direkt im laufenden Betrieb.
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    MariaDB Host *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="z. B. db.meinserver.de"
-                    value={mariaHost}
-                    onChange={(e) => setMariaHost(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Port
-                  </label>
-                  <input
-                    type="number"
-                    value={mariaPort}
-                    onChange={(e) => setMariaPort(Number(e.target.value || 3306))}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono tabular-nums text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Datenbankname *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="inkfolio"
-                    value={mariaDb}
-                    onChange={(e) => setMariaDb(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Benutzer *
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="inkfolio_user"
-                    value={mariaUser}
-                    onChange={(e) => setMariaUser(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
-                    Passwort {dbStatus.mariadbConfig.hasPassword ? '(gespeichert)' : '*'}
-                  </label>
-                  <input
-                    type="password"
-                    placeholder="••••••••"
-                    value={mariaPassword}
-                    onChange={(e) => setMariaPassword(e.target.value)}
-                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                  />
-                </div>
-                <div className="flex items-end pb-2">
-                  <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={mariaSsl}
-                      onChange={(e) => setMariaSsl(e.target.checked)}
-                      className="w-4 h-4 accent-[#6B21A8]"
-                    />
-                    <span>TLS / SSL-Verschlüsselung erzwingen</span>
-                  </label>
-                </div>
+            <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 space-y-5">
+              <div>
+                <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <ArrowLeftRight className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
+                  <span>Migration zwischen Datenbanken (SQLite ↔ MariaDB)</span>
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                  Die aktive Datenbank und alle MariaDB-Zugangsdaten werden ausschließlich über
+                  Server-Umgebungsvariablen gesteuert (<span className="font-mono text-xs">DB_ENGINE</span>,{' '}
+                  <span className="font-mono text-xs">MARIADB_HOST</span>,{' '}
+                  <span className="font-mono text-xs">MARIADB_PORT</span>,{' '}
+                  <span className="font-mono text-xs">MARIADB_DATABASE</span>,{' '}
+                  <span className="font-mono text-xs">MARIADB_USER</span>,{' '}
+                  <span className="font-mono text-xs">MARIADB_PASSWORD</span>). Hier kannst du alle
+                  Daten zwischen SQLite und MariaDB übertragen.
+                </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 mt-5 pt-5 border-t border-slate-100 dark:border-slate-800">
+              <div
+                className={`rounded-xl border px-4 py-3 text-xs ${
+                  dbStatus.mariadbConfig.configuredViaEnv
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
+                    : 'border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#111318] text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <div className="font-semibold">
+                  {dbStatus.mariadbConfig.configuredViaEnv
+                    ? 'MariaDB-Zugangsdaten über ENV erkannt'
+                    : 'Keine vollständigen MariaDB-Zugangsdaten in den Umgebungsvariablen'}
+                </div>
+                {dbStatus.mariadbConfig.configuredViaEnv ? (
+                  <p className="font-mono mt-1 tabular-nums break-all opacity-90">
+                    {dbStatus.mariadbConfig.user}@{dbStatus.mariadbConfig.host}:
+                    {dbStatus.mariadbConfig.port}/{dbStatus.mariadbConfig.database}
+                    {dbStatus.mariadbConfig.ssl ? ' · TLS/SSL aktiv' : ' · ohne TLS'}
+                  </p>
+                ) : (
+                  <p className="mt-1 opacity-85 leading-relaxed">
+                    Setze <span className="font-mono">MARIADB_HOST</span>,{' '}
+                    <span className="font-mono">MARIADB_PORT</span>,{' '}
+                    <span className="font-mono">MARIADB_DATABASE</span>,{' '}
+                    <span className="font-mono">MARIADB_USER</span> und{' '}
+                    <span className="font-mono">MARIADB_PASSWORD</span> in deiner{' '}
+                    <span className="font-mono">.env</span> bzw. Docker-Konfiguration (mit{' '}
+                    <span className="font-mono">DB_ENGINE=sqlite</span> für die erste Migration von
+                    SQLite nach MariaDB).
+                  </p>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <button
                   type="button"
-                  disabled={dbBusy || !mariaHost || !mariaDb || !mariaUser}
+                  disabled={dbBusy || !dbStatus.mariadbConfig.configuredViaEnv}
                   onClick={handleTestMariaDb}
                   className="h-10 px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                 >
-                  Verbindung testen
+                  MariaDB-Verbindung testen
                 </button>
-                <button
-                  type="button"
-                  disabled={dbBusy || !mariaHost || !mariaDb || !mariaUser}
-                  onClick={handleConnectMariaDb}
-                  className="h-10 px-4 rounded-lg border border-[#6B21A8]/40 dark:border-purple-700 text-sm font-medium text-[#6B21A8] dark:text-purple-300 hover:bg-purple-50 dark:hover:bg-purple-950/40 disabled:opacity-40 cursor-pointer"
-                >
-                  {dbBusy ? 'Verbinde…' : 'Mit bestehender MariaDB verbinden'}
-                </button>
-                <button
-                  type="button"
-                  disabled={dbBusy || !mariaHost || !mariaDb || !mariaUser}
-                  onClick={handleMigrateMariaDb}
-                  className="h-10 px-5 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-sm font-medium disabled:opacity-40 cursor-pointer"
-                >
-                  {dbBusy ? 'Migration läuft…' : 'Schema & Daten zu MariaDB migrieren'}
-                </button>
+
+                {dbStatus.activeEngine === 'sqlite' ? (
+                  <button
+                    type="button"
+                    disabled={dbBusy || !dbStatus.mariadbConfig.configuredViaEnv}
+                    onClick={handleMigrateMariaDb}
+                    className="h-10 px-5 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-sm font-medium disabled:opacity-40 cursor-pointer"
+                  >
+                    {dbBusy ? 'Migration läuft…' : 'SQLite → MariaDB migrieren'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={dbBusy}
+                    onClick={handleMigrateSqlite}
+                    className="h-10 px-5 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-sm font-medium disabled:opacity-40 cursor-pointer"
+                  >
+                    {dbBusy ? 'Migration läuft…' : 'MariaDB → SQLite migrieren'}
+                  </button>
+                )}
               </div>
 
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {dbStatus.activeEngine === 'sqlite'
+                  ? 'Ablauf für den Wechsel zu MariaDB: 1) MARIADB_* in den ENV-Variablen setzen (DB_ENGINE=sqlite belassen) → 2) „SQLite → MariaDB migrieren“ ausführen → 3) DB_ENGINE=mariadb setzen und Container neu starten.'
+                  : 'Ablauf für den Wechsel zurück zu SQLite: 1) „MariaDB → SQLite migrieren“ ausführen (schreibt nach data/inkfolio.db) → 2) DB_ENGINE=sqlite setzen und Container neu starten.'}
+              </p>
+
               {migrationReport && (
-                <div className="mt-5 pt-4 border-t border-slate-100 dark:border-slate-800">
-                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-                    Übertragene Datensätze pro Tabelle:
-                  </p>
-                  <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                    {Object.entries(migrationReport).map(([tbl, cnt]) => (
-                      <span key={tbl}>
-                        {tbl}: <strong>{cnt}</strong>
-                      </span>
-                    ))}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                  {migrationDirection && (
+                    <div className="rounded-lg bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-900/60 px-3.5 py-2.5 text-xs text-purple-900 dark:text-purple-200">
+                      <strong>Nächster Schritt:</strong> Setze{' '}
+                      <span className="font-mono font-semibold">
+                        DB_ENGINE={migrationDirection === 'to-mariadb' ? 'mariadb' : 'sqlite'}
+                      </span>{' '}
+                      in deiner Docker-/ENV-Konfiguration und starte den Container neu, um die
+                      migrierte Datenbank zu aktivieren.
+                    </div>
+                  )}
+                  <div>
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+                      Übertragene Datensätze pro Tabelle:
+                    </p>
+                    <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      {Object.entries(migrationReport).map(([tbl, cnt]) => (
+                        <span key={tbl}>
+                          {tbl}: <strong>{cnt}</strong>
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}

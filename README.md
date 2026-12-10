@@ -45,9 +45,9 @@
 - **SSO / OAuth2 / OIDC & optionaler SSO-Only-Modus:** Konfigurierbar im Admin-Panel oder über Umgebungsvariablen (z. B. Keycloak, Authentik, Microsoft Entra ID, Google, GitHub); lokale Passwort-/Passkey-Anmeldung lässt sich optional über WebUI oder `SSO_ONLY` (überschreibt immer die WebUI-Einstellung) sperren
 
 ### Datenbank, Ordner-Speicher & Verschlüsselung
-- **Flexible Datenbank:** Out-of-the-box mit **SQLite** (Node.js built-in `node:sqlite`) oder produktiv mit **MariaDB / MySQL** inklusive Live-Migration und SQL-Export im Admin-Panel
+- **ENV-gesteuerte Datenbank:** Wahl zwischen **SQLite** (`DB_ENGINE=sqlite`) und **MariaDB / MySQL** (`DB_ENGINE=mariadb` + `MARIADB_*`) rein über Umgebungsvariablen – im Admin-Panel stehen **bidirektionale Migration (SQLite ↔ MariaDB)**, Verbindungstest und SQL-Export bereit
 - **Strukturierte Ordner-Ablage (Nextcloud-ähnlich):** Notizbücher, Abschnitte, Seiten (`content.md` + JSON), Versionen und Anhänge werden übersichtlich in Ordnerstrukturen abgelegt
-- **Pluggable Storage Backends:** Unterstützt **Lokalen Speicher**, **S3-kompatiblen Object Storage** (AWS S3, MinIO, Hetzner, Cloudflare R2, Wasabi u. a.) sowie **WebDAV** (Nextcloud, ownCloud, Synology, Hetzner Storage Box) inklusive Live-Migration im Admin-Panel
+- **Pluggable Storage Backends:** Unterstützt **S3-kompatiblen Object Storage** (AWS S3, MinIO, Hetzner, Cloudflare R2, Wasabi u. a.), **WebDAV** (Nextcloud, ownCloud, Synology, Hetzner Storage Box) sowie **Lokalen Speicher** (wird nur genutzt, wenn kein externer Speicher konfiguriert ist) inklusive Live-Migration im Admin-Panel
 - **AES-256-GCM-Verschlüsselung & Stealth-Tarnung:** Bei gesetztem `STORAGE_ENCRYPTION_KEY` werden in **S3** und **WebDAV** nicht nur alle Dateiinhalte verschlüsselt, sondern auch Ordnerstruktur, Dateinamen, Dateiendungen, Dateiköpfe (kein Klartext-Header) und exakte Dateigrößen (Bucket-Padding) vollständig verborgen – extern sichtbar sind nur neutrale Hex-Blobs (`a7/3f91…`, `application/octet-stream`)
 
 ---
@@ -121,7 +121,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-**Oder direkt das über GitHub gebaute Image starten:**
+**Oder direkt das über GitHub gebaute Image starten (Standard mit SQLite & lokalem Speicher):**
 
 ```bash
 docker run -d \
@@ -133,10 +133,50 @@ docker run -d \
   -e PGID=1000 \
   -e TZ=Europe/Berlin \
   -e APP_URL="https://notizen.beispiel.de" \
+  -e DB_ENGINE=sqlite \
   ghcr.io/<owner>/<repo>:latest
 ```
 
-Für verschlüsselten S3-/WebDAV-Speicher kannst du zusätzlich `-e STORAGE_ENCRYPTION_KEY="..."` (oder eine `.env`-Datei) übergeben. Alle SQLite-Daten und die lokale Ordner-Ablage liegen persistent im Volume `/app/data` und werden beim Start automatisch mit `PUID:PGID` berechtigt.
+**Produktions-Beispiel mit MariaDB, verschlüsseltem S3-Speicher und optionalem SSO-Only:**
+
+```bash
+docker run -d \
+  --name inkfolio \
+  --restart unless-stopped \
+  -p 3000:3000 \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  -e TZ=Europe/Berlin \
+  -e APP_URL="https://notizen.beispiel.de" \
+  -e SESSION_SECRET="<64-hex-zeichen>" \
+  -e DB_ENGINE=mariadb \
+  -e MARIADB_HOST="mariadb.intern" \
+  -e MARIADB_PORT=3306 \
+  -e MARIADB_DATABASE="inkfolio" \
+  -e MARIADB_USER="inkfolio" \
+  -e MARIADB_PASSWORD="<db-passwort>" \
+  -e MARIADB_SSL=false \
+  -e STORAGE_DRIVER=s3 \
+  -e S3_ENDPOINT="https://fsn1.your-objectstorage.com" \
+  -e S3_REGION="eu-central-1" \
+  -e S3_BUCKET="mein-bucket" \
+  -e S3_PREFIX="vault" \
+  -e S3_ACCESS_KEY_ID="<access-key>" \
+  -e S3_SECRET_ACCESS_KEY="<secret-key>" \
+  -e S3_FORCE_PATH_STYLE=true \
+  -e STORAGE_ENCRYPTION_KEY="<64-hex-zeichen>" \
+  -e SSO_ONLY=false \
+  ghcr.io/<owner>/<repo>:latest
+```
+
+> **Hinweis zu lokalem Speicher & `/app/data`:**
+> - Bei `DB_ENGINE=sqlite` liegen die SQLite-Datenbank (`data/inkfolio.db`) und – falls kein externer Speicher konfiguriert ist – der lokale Ordnerspeicher (`data/storage`) persistent im Volume `/app/data` und werden beim Start automatisch auf `PUID:PGID` berechtigt.
+> - Sobald **MariaDB** (`DB_ENGINE=mariadb`) und ein externer Speicher (**S3** oder **WebDAV**) konfiguriert sind, werden weder eine lokale `inkfolio.db` noch lokale Speicherordner unter `data/storage` angelegt. Setze in diesem Fall zusätzlich `SESSION_SECRET`, damit aktive Login-Sessions auch ohne lokales Volume über Container-Neustarts erhalten bleiben.
+
+**Wechsel / Migration zwischen SQLite und MariaDB:**
+
+1. **SQLite → MariaDB:** `MARIADB_*`-Variablen in `.env` bzw. Docker setzen, aber zunächst `DB_ENGINE=sqlite` belassen → im Admin-Panel unter **Datenbank & Speicher** auf **„SQLite → MariaDB migrieren“** klicken → anschließend `DB_ENGINE=mariadb` setzen und Container neu starten.
+2. **MariaDB → SQLite:** Bei laufendem `DB_ENGINE=mariadb` im Admin-Panel auf **„MariaDB → SQLite migrieren“** klicken (schreibt `data/inkfolio.db`) → anschließend `DB_ENGINE=sqlite` setzen und Container neu starten.
 
 ---
 
@@ -153,39 +193,64 @@ Für verschlüsselten S3-/WebDAV-Speicher kannst du zusätzlich `-e STORAGE_ENCR
 
 ## Konfiguration (Umgebungsvariablen)
 
-Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumentiert:
+Alle unterstützten Umgebungsvariablen sind in [`.env.example`](./.env.example) als Vorlage enthalten und können per `.env`-Datei oder direkt über Docker (`environment:` / `-e`) gesetzt werden.
+
+### Allgemein & Docker-Container
 
 | Variable | Beschreibung | Standard |
 | --- | --- | --- |
+| `NODE_ENV` | Laufzeitmodus (`development` lokal, `production` im Docker-Image) | `development` / `production` |
 | `PORT` | HTTP-Port des Servers | `3000` |
 | `PUID` | Benutzer-ID (UID) für den Docker-Container & `/app/data`-Rechte | `1000` |
 | `PGID` | Gruppen-ID (GID) für den Docker-Container & `/app/data`-Rechte | `1000` |
 | `TZ` | Zeitzone im Docker-Container (z. B. `Europe/Berlin`, `Europe/Vienna`, `UTC`) | `Europe/Berlin` |
 | `APP_URL` | Öffentliche Basis-URL der Anwendung (u. a. für SSO-Callbacks & Passkeys) | `http://localhost:3000` |
-| `ADMIN_BOOTSTRAP_USERNAME` | Optionaler Benutzername für den initialen Admin-Account | *(über Web-Setup)* |
-| `ADMIN_BOOTSTRAP_PASSWORD` | Optionales Passwort für den initialen Admin-Account | *(über Web-Setup)* |
-| `MARIADB_HOST` | Hostname eines MariaDB-/MySQL-Servers | *(leer = SQLite)* |
-| `MARIADB_PORT` | Datenbank-Port | `3306` |
+| `SESSION_SECRET` | Geheimer Schlüssel zum Signieren von Login-Sessions (`openssl rand -hex 32`); empfohlen bei MariaDB + S3/WebDAV ohne lokales Volume | *(automatisch in `data/.session-secret`)* |
+
+### Datenbank (ENV-gesteuert)
+
+Die aktive Datenbank-Engine und alle MariaDB-Zugangsdaten werden ausschließlich über Umgebungsvariablen festgelegt (nicht über das WebUI). Bei `DB_ENGINE=mariadb` erfolgt **kein** stiller Fallback auf SQLite.
+
+| Variable | Beschreibung | Standard |
+| --- | --- | --- |
+| `DB_ENGINE` | Aktive Datenbank-Engine: `sqlite`, `mariadb` (Alias `mysql`) oder leer (`auto`: nutzt MariaDB, sobald alle `MARIADB_*`-Zugangsdaten gesetzt sind, sonst SQLite) | `sqlite` |
+| `MARIADB_HOST` | Hostname oder IP-Adresse des MariaDB-/MySQL-Servers | – |
+| `MARIADB_PORT` | Port des MariaDB-/MySQL-Servers | `3306` |
 | `MARIADB_DATABASE` | Name der Datenbank | – |
 | `MARIADB_USER` | Datenbank-Benutzer | – |
 | `MARIADB_PASSWORD` | Datenbank-Passwort | – |
-| `SSO_CLIENT_ID` | OAuth2/OIDC Client-ID | – |
-| `SSO_CLIENT_SECRET` | OAuth2/OIDC Client-Secret | – |
-| `SSO_ONLY` | Erzwingt oder deaktiviert „Nur SSO-Anmeldung“ (`true` / `false`); überschreibt immer die WebUI-Einstellung | *(leer = WebUI)* |
-| `STORAGE_DRIVER` | Speicher-Backend für Notizbuch-Ordner (`local`, `s3`, `webdav`) | `local` |
+| `MARIADB_SSL` | TLS/SSL für die MariaDB-Verbindung erzwingen (`true` / `false`) | `false` |
+
+### Authentifizierung, Admin-Bootstrap & SSO
+
+| Variable | Beschreibung | Standard |
+| --- | --- | --- |
+| `ADMIN_BOOTSTRAP_USERNAME` | Optionaler Benutzername für das automatische Anlegen des ersten Admin-Kontos | *(über Web-Setup)* |
+| `ADMIN_BOOTSTRAP_PASSWORD` | Optionales Passwort für das erste Admin-Konto (erfüllt die Passwortrichtlinie) | *(über Web-Setup)* |
+| `SSO_CLIENT_ID` | Optionale Standard-/Fallback-Client-ID für OAuth2/OIDC-Provider | – |
+| `SSO_CLIENT_SECRET` | Optionales Client-Secret für OAuth2/OIDC-Provider (überschreibt leeres WebUI-Secret) | – |
+| `SSO_ONLY` | Erzwingt oder deaktiviert „Nur SSO-Anmeldung“ (`true` / `false`); **überschreibt immer** die WebUI-Einstellung | *(leer = Steuerung über WebUI)* |
+
+### Ordner- & Objektspeicher (Lokal, S3, WebDAV & Verschlüsselung)
+
+Lokaler Speicher (`data/storage`) wird nur verwendet, wenn kein externer Speicher (S3 oder WebDAV) über ENV oder die Datenbank konfiguriert ist.
+
+| Variable | Beschreibung | Standard |
+| --- | --- | --- |
+| `STORAGE_DRIVER` | Speicher-Backend: `local`, `s3`, `webdav` oder leer (**auto**: aktiviert automatisch S3 bzw. WebDAV, sobald Zugangsdaten gesetzt sind; sonst DB-Konfiguration oder lokal) | *(leer = auto)* |
 | `LOCAL_STORAGE_SUBDIR` | Unterverzeichnis innerhalb von `data/` bei lokalem Speicher | `storage` |
-| `S3_ENDPOINT` | Endpunkt-URL eines S3-kompatiblen Speichers | – |
+| `S3_ENDPOINT` | Endpunkt-URL eines S3-kompatiblen Speichers (z. B. MinIO, Hetzner, Cloudflare R2) | – |
 | `S3_REGION` | S3-Region | `eu-central-1` |
 | `S3_BUCKET` | Name des S3-Buckets | – |
-| `S3_PREFIX` | Optionaler Objekt-Präfix im Bucket (neutral empfohlen) | `vault` |
+| `S3_PREFIX` | Optionaler Objekt-Präfix im Bucket (neutral empfohlen, z. B. `vault`) | `vault` |
 | `S3_ACCESS_KEY_ID` | S3 Access Key ID | – |
 | `S3_SECRET_ACCESS_KEY` | S3 Secret Access Key | – |
-| `S3_FORCE_PATH_STYLE` | Path-Style-Zugriff für S3-kompatible Dienste wie MinIO (`true`/`false`) | `true` |
+| `S3_FORCE_PATH_STYLE` | Path-Style-URLs für S3-kompatible Dienste wie MinIO, Hetzner oder Ceph (`true` / `false`) | `true` |
 | `WEBDAV_URL` | Basis-URL des WebDAV-Servers (z. B. Nextcloud-WebDAV-Endpunkt) | – |
-| `WEBDAV_BASE_PATH` | Unterpfad im WebDAV-Speicher (neutral empfohlen) | `vault` |
+| `WEBDAV_BASE_PATH` | Unterpfad im WebDAV-Speicher (neutral empfohlen, z. B. `vault`) | `vault` |
 | `WEBDAV_USERNAME` | WebDAV-Benutzername | – |
 | `WEBDAV_PASSWORD` | WebDAV-Passwort / App-Passwort | – |
-| `STORAGE_ENCRYPTION_KEY` | AES-256-GCM-Schlüssel + Stealth-Tarnung (Pfade, Namen, Typen, Header & Größen verborgen) für S3 & WebDAV (`openssl rand -hex 32`) | *(aus)* |
+| `STORAGE_ENCRYPTION_KEY` | AES-256-GCM-Schlüssel + Stealth-Tarnung (versteckt Inhalte, Pfade, Dateinamen, Dateiendungen, Header & exakte Größen) für S3 & WebDAV (`openssl rand -hex 32`, 32-Byte Base64 oder Passphrase ≥ 16 Zeichen) | *(aus)* |
 
 ---
 

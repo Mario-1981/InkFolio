@@ -7,7 +7,6 @@ import {
   applyNotebookBackgroundColor,
   clearPageStrokes,
   configureAndMigrateStorage,
-  connectExistingMariaDb,
   createNotebook,
   createNotebookVersion,
   createPage,
@@ -68,7 +67,8 @@ import {
   listUserSharesForTarget,
   mapAttachmentRow,
   maybeCreateAutoNotebookVersion,
-  migrateToMariaDb,
+  migrateMariaDbToSqlite,
+  migrateSqliteToMariaDb,
   nowIso,
   permanentlyDeleteTrashItem,
   purgeExpiredTrash,
@@ -89,9 +89,8 @@ import {
   softDeleteNotebook,
   softDeletePage,
   softDeleteSection,
-  switchBackToSqlite,
   syncCurrentStorage,
-  testMariaDbConnection,
+  testEnvMariaDbConnection,
   testStorageConfig,
   toPublicUser,
   updateNotebook,
@@ -3109,42 +3108,18 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/admin/database/test-mariadb', requireAuth, requireAdmin, async (req, res) => {
+  app.post('/api/admin/database/test-mariadb', requireAuth, requireAdmin, async (_req, res) => {
     try {
-      const { host, port, database, user, password, ssl } = req.body ?? {};
-      if (!host || !database || !user) {
-        res.status(400).json({ error: 'Host, Datenbankname und Benutzer sind erforderlich.' });
-        return;
-      }
-      const result = await testMariaDbConnection({
-        host: String(host).trim(),
-        port: Number(port || 3306),
-        database: String(database).trim(),
-        user: String(user).trim(),
-        password: String(password || ''),
-        ssl: Boolean(ssl),
-      });
+      const result = await testEnvMariaDbConnection();
       res.json({ ok: true, version: result.version });
     } catch (err) {
       res.status(400).json({ error: `Verbindung fehlgeschlagen: ${(err as Error).message}` });
     }
   });
 
-  app.post('/api/admin/database/migrate-mariadb', requireAuth, requireAdmin, async (req, res) => {
+  app.post('/api/admin/database/migrate-mariadb', requireAuth, requireAdmin, async (_req, res) => {
     try {
-      const { host, port, database, user, password, ssl } = req.body ?? {};
-      if (!host || !database || !user) {
-        res.status(400).json({ error: 'Host, Datenbankname und Benutzer sind erforderlich.' });
-        return;
-      }
-      const result = await migrateToMariaDb({
-        host: String(host).trim(),
-        port: Number(port || 3306),
-        database: String(database).trim(),
-        user: String(user).trim(),
-        password: String(password || ''),
-        ssl: Boolean(ssl),
-      });
+      const result = await migrateSqliteToMariaDb();
       const status = await getDatabaseStatus();
       res.json({ ok: true, ...result, status });
     } catch (err) {
@@ -3152,35 +3127,13 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/admin/database/connect-mariadb', requireAuth, requireAdmin, async (req, res) => {
+  app.post('/api/admin/database/migrate-sqlite', requireAuth, requireAdmin, async (_req, res) => {
     try {
-      const { host, port, database, user, password, ssl } = req.body ?? {};
-      if (!host || !database || !user) {
-        res.status(400).json({ error: 'Host, Datenbankname und Benutzer sind erforderlich.' });
-        return;
-      }
-      const result = await connectExistingMariaDb({
-        host: String(host).trim(),
-        port: Number(port || 3306),
-        database: String(database).trim(),
-        user: String(user).trim(),
-        password: String(password || ''),
-        ssl: Boolean(ssl),
-      });
+      const result = await migrateMariaDbToSqlite();
       const status = await getDatabaseStatus();
       res.json({ ok: true, ...result, status });
     } catch (err) {
-      res.status(400).json({ error: `Verbindung fehlgeschlagen: ${(err as Error).message}` });
-    }
-  });
-
-  app.post('/api/admin/database/switch-sqlite', requireAuth, requireAdmin, async (_req, res) => {
-    try {
-      await switchBackToSqlite();
-      const status = await getDatabaseStatus();
-      res.json({ ok: true, status });
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message });
+      res.status(400).json({ error: `Migration fehlgeschlagen: ${(err as Error).message}` });
     }
   });
 

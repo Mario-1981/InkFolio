@@ -629,27 +629,12 @@ export const api = {
   // Admin: Database & MariaDB Migration
   adminGetDatabaseStatus: () => request<{ status: DatabaseStatus }>('/api/admin/database'),
 
-  adminTestMariaDb: (creds: {
-    host: string;
-    port: number;
-    database: string;
-    user: string;
-    password: string;
-    ssl: boolean;
-  }) =>
+  adminTestMariaDb: () =>
     request<{ ok: boolean; version: string }>('/api/admin/database/test-mariadb', {
       method: 'POST',
-      body: JSON.stringify(creds),
     }),
 
-  adminMigrateToMariaDb: (creds: {
-    host: string;
-    port: number;
-    database: string;
-    user: string;
-    password: string;
-    ssl: boolean;
-  }) =>
+  adminMigrateToMariaDb: () =>
     request<{
       ok: boolean;
       migratedRows: Record<string, number>;
@@ -657,28 +642,16 @@ export const api = {
       status: DatabaseStatus;
     }>('/api/admin/database/migrate-mariadb', {
       method: 'POST',
-      body: JSON.stringify(creds),
     }),
 
-  adminConnectMariaDb: (creds: {
-    host: string;
-    port: number;
-    database: string;
-    user: string;
-    password: string;
-    ssl: boolean;
-  }) =>
+  adminMigrateToSqlite: () =>
     request<{
       ok: boolean;
-      serverVersion: string;
+      migratedRows: Record<string, number>;
+      sqlitePath: string;
+      sqliteSizeBytes: number;
       status: DatabaseStatus;
-    }>('/api/admin/database/connect-mariadb', {
-      method: 'POST',
-      body: JSON.stringify(creds),
-    }),
-
-  adminSwitchToSqlite: () =>
-    request<{ ok: boolean; status: DatabaseStatus }>('/api/admin/database/switch-sqlite', {
+    }>('/api/admin/database/migrate-sqlite', {
       method: 'POST',
     }),
 
