@@ -12,6 +12,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: "3000"
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+      TZ: "${TZ:-Europe/Berlin}"
       APP_URL: "${APP_URL:-http://localhost:3000}"
       STORAGE_DRIVER: "${STORAGE_DRIVER:-local}"
       # Optional: AES-256-GCM-Schlüssel für S3/WebDAV (aus .env laden, nicht im Compose hartcodieren)

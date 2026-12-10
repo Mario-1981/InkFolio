@@ -33,12 +33,15 @@ LABEL org.opencontainers.image.title="InkFolio" \
       org.opencontainers.image.description="Kollaborative, selbst hostbare Notizbuch-Webanwendung auf Basis von Alpine Linux" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apk add --no-cache tini
+RUN apk add --no-cache tini su-exec shadow tzdata
 
 WORKDIR /app
 
 ENV NODE_ENV=production \
-    PORT=3000
+    PORT=3000 \
+    PUID=1000 \
+    PGID=1000 \
+    TZ=Europe/Berlin
 
 # Install only the backend runtime dependencies (frontend is pre-built in ./dist)
 COPY --from=builder /app/package.runtime.json ./package.json
@@ -49,11 +52,14 @@ RUN npm install --omit=dev --no-audit --no-fund && \
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/dist-server ./dist-server
 
-# Create persistent data directory (SQLite DB + local folder storage) and drop privileges
+# Install entrypoint that applies TZ, PUID, and PGID before dropping root privileges
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh && \
+    chmod +x /usr/local/bin/docker-entrypoint.sh
+
+# Create persistent data directory (SQLite DB + local folder storage)
 RUN mkdir -p /app/data && \
     chown -R node:node /app
-
-USER node
 
 EXPOSE 3000
 
@@ -62,5 +68,5 @@ VOLUME ["/app/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
-ENTRYPOINT ["/sbin/tini", "--"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "dist-server/server.mjs"]

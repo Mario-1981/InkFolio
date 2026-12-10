@@ -109,7 +109,7 @@
 
 ## Docker (Alpine Linux) & GitHub Container Registry
 
-InkFolio enthält ein mehrstufiges [`Dockerfile`](./Dockerfile) auf Basis von **`node:22-alpine`** (Non-Root-Benutzer `node`, `tini`, sauberes `SIGTERM`-Herunterfahren, Healthcheck unter `/api/health`) sowie einen GitHub-Actions-Workflow unter [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml).
+InkFolio enthält ein mehrstufiges [`Dockerfile`](./Dockerfile) auf Basis von **`node:22-alpine`** (mit `PUID`/`PGID`-Benutzerwechsel via `su-exec`, `TZ`-Zeitzonenunterstützung über `tzdata`, `tini`, sauberes `SIGTERM`-Herunterfahren und Healthcheck unter `/api/health`) sowie einen GitHub-Actions-Workflow unter [`.github/workflows/docker-publish.yml`](./.github/workflows/docker-publish.yml).
 
 - Bei jedem Push auf `main`/`master`, bei einem Release-Tag (`v1.0.0`) oder per manuellem Start im Tab **Actions** baut GitHub automatisch Multi-Arch-Images (`linux/amd64` und `linux/arm64`) und veröffentlicht sie in der **GitHub Container Registry** (`ghcr.io/<owner>/<repo>`).
 - Bei Pull Requests wird das Alpine-Image automatisch zur Prüfung gebaut (ohne Push).
@@ -129,11 +129,14 @@ docker run -d \
   --restart unless-stopped \
   -p 3000:3000 \
   -v inkfolio_data:/app/data \
+  -e PUID=1000 \
+  -e PGID=1000 \
+  -e TZ=Europe/Berlin \
   -e APP_URL="https://notizen.beispiel.de" \
   ghcr.io/<owner>/<repo>:latest
 ```
 
-Für verschlüsselten S3-/WebDAV-Speicher kannst du zusätzlich `-e STORAGE_ENCRYPTION_KEY="..."` (oder eine `.env`-Datei) übergeben. Alle SQLite-Daten und die lokale Ordner-Ablage liegen persistent im Volume `/app/data`.
+Für verschlüsselten S3-/WebDAV-Speicher kannst du zusätzlich `-e STORAGE_ENCRYPTION_KEY="..."` (oder eine `.env`-Datei) übergeben. Alle SQLite-Daten und die lokale Ordner-Ablage liegen persistent im Volume `/app/data` und werden beim Start automatisch mit `PUID:PGID` berechtigt.
 
 ---
 
@@ -155,6 +158,9 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 | Variable | Beschreibung | Standard |
 | --- | --- | --- |
 | `PORT` | HTTP-Port des Servers | `3000` |
+| `PUID` | Benutzer-ID (UID) für den Docker-Container & `/app/data`-Rechte | `1000` |
+| `PGID` | Gruppen-ID (GID) für den Docker-Container & `/app/data`-Rechte | `1000` |
+| `TZ` | Zeitzone im Docker-Container (z. B. `Europe/Berlin`, `Europe/Vienna`, `UTC`) | `Europe/Berlin` |
 | `APP_URL` | Öffentliche Basis-URL der Anwendung (u. a. für SSO-Callbacks & Passkeys) | `http://localhost:3000` |
 | `ADMIN_BOOTSTRAP_USERNAME` | Optionaler Benutzername für den initialen Admin-Account | *(über Web-Setup)* |
 | `ADMIN_BOOTSTRAP_PASSWORD` | Optionales Passwort für den initialen Admin-Account | *(über Web-Setup)* |
@@ -187,6 +193,7 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 ```text
 .
 ├── Dockerfile                         # Multi-Stage Alpine-Linux-Container (node:22-alpine)
+├── docker-entrypoint.sh               # Setzt TZ, PUID & PGID und wechselt per su-exec auf Non-Root
 ├── docker-compose.yml                 # Docker-Compose-Vorlage mit persistentem Volume
 ├── .dockerignore                      # Ausschluss von lokalen Daten, Secrets & Build-Resten
 ├── .github/workflows/
