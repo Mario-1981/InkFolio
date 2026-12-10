@@ -18,10 +18,11 @@ import type { SsoProviderPublic, User } from '../types.ts';
 interface AuthGateProps {
   initialized: boolean;
   ssoProviders: SsoProviderPublic[];
+  ssoOnly: boolean;
   onAuthenticated: (token: string, user: User) => void;
 }
 
-export function AuthGate({ initialized, ssoProviders, onAuthenticated }: AuthGateProps) {
+export function AuthGate({ initialized, ssoProviders, ssoOnly, onAuthenticated }: AuthGateProps) {
   const [username, setUsername] = useState(initialized ? '' : 'admin');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -262,8 +263,21 @@ export function AuthGate({ initialized, ssoProviders, onAuthenticated }: AuthGat
                   </h1>
                   <p className="text-sm text-slate-600 dark:text-slate-400 mt-1.5 leading-relaxed">
                     Lege Benutzername und Passwort für das erste Admin-Konto fest. SQLite ist sofort
-                    aktiv — Benutzer, Gruppen, SSO und eine optionale MariaDB-Migration richtest du
-                    danach direkt im Webinterface ein.
+                    aktiv — Benutzer, SSO und eine optionale MariaDB-Migration richtest du danach
+                    direkt im Webinterface ein.
+                  </p>
+                </div>
+              ) : ssoOnly ? (
+                <div className="mb-6">
+                  <div className="flex items-center gap-2 text-xs font-medium text-[#6B21A8] dark:text-purple-400 mb-2">
+                    <KeyRound className="w-4 h-4" />
+                    <span>Single Sign-On</span>
+                  </div>
+                  <h1 className="font-display text-xl font-semibold text-slate-900 dark:text-white">
+                    Bei InkFolio anmelden
+                  </h1>
+                  <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+                    Für diese Instanz ist ausschließlich die Anmeldung per SSO aktiviert.
                   </p>
                 </div>
               ) : (
@@ -286,123 +300,156 @@ export function AuthGate({ initialized, ssoProviders, onAuthenticated }: AuthGat
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-4">
-                <div>
-                  <label
-                    htmlFor="auth-username"
-                    className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    Benutzername
-                  </label>
-                  <div className="relative">
-                    <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="auth-username"
-                      type="text"
-                      autoComplete="username webauthn"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="admin"
-                      className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="auth-password"
-                    className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                  >
-                    Passwort
-                  </label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="auth-password"
-                      type="password"
-                      autoComplete={initialized ? 'current-password' : 'new-password'}
-                      required
-                      minLength={initialized ? 1 : 8}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={initialized ? 'Passwort eingeben' : 'Mindestens 8 Zeichen'}
-                      className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
-                    />
-                  </div>
-                  {!initialized && (
-                    <div className="mt-2">
-                      <PasswordPolicyChecklist password={password} />
+              {initialized && ssoOnly ? (
+                <div className="space-y-3">
+                  {ssoProviders.length > 0 ? (
+                    ssoProviders.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleSsoClick(p.id)}
+                        className="w-full h-11 px-4 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] active:scale-[0.99] text-white text-sm font-medium flex items-center justify-center gap-2.5 transition-all cursor-pointer"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>Mit {p.name} anmelden</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div
+                      role="alert"
+                      className="px-4 py-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-sm text-amber-900 dark:text-amber-200 space-y-1.5"
+                    >
+                      <p className="font-medium">Kein aktiver SSO-Anbieter konfiguriert</p>
+                      <p className="text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                        Die Option „Nur SSO-Anmeldung“ ist aktiv, aber es steht kein aktiver
+                        SSO-Anbieter zur Verfügung. Ein Administrator kann die lokale Anmeldung über
+                        die Umgebungsvariable <span className="font-mono">SSO_ONLY=false</span>{' '}
+                        wieder freischalten.
+                      </p>
                     </div>
                   )}
                 </div>
-
-                {!initialized && (
-                  <div>
-                    <label
-                      htmlFor="auth-password-confirm"
-                      className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
-                    >
-                      Passwort bestätigen
-                    </label>
-                    <div className="relative">
-                      <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        id="auth-password-confirm"
-                        type="password"
-                        autoComplete="new-password"
-                        required
-                        minLength={8}
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
-                        placeholder="Passwort wiederholen"
-                        className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
-                      />
+              ) : (
+                <>
+                  <form onSubmit={handleSubmit} className="space-y-4">
+                    <div>
+                      <label
+                        htmlFor="auth-username"
+                        className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Benutzername
+                      </label>
+                      <div className="relative">
+                        <UserIcon className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-username"
+                          type="text"
+                          autoComplete="username webauthn"
+                          required
+                          value={username}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder="admin"
+                          className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
 
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="w-full h-11 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] active:scale-[0.99] text-white text-sm font-medium transition-all disabled:opacity-50 cursor-pointer"
-                >
-                  {submitting
-                    ? 'Bitte warten…'
-                    : initialized
-                      ? 'Anmelden'
-                      : 'Admin-Konto erstellen & starten'}
-                </button>
-              </form>
+                    <div>
+                      <label
+                        htmlFor="auth-password"
+                        className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                      >
+                        Passwort
+                      </label>
+                      <div className="relative">
+                        <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="auth-password"
+                          type="password"
+                          autoComplete={initialized ? 'current-password' : 'new-password'}
+                          required
+                          minLength={initialized ? 1 : 8}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={initialized ? 'Passwort eingeben' : 'Mindestens 8 Zeichen'}
+                          className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
+                        />
+                      </div>
+                      {!initialized && (
+                        <div className="mt-2">
+                          <PasswordPolicyChecklist password={password} />
+                        </div>
+                      )}
+                    </div>
 
-              {initialized && (webAuthnSupported || ssoProviders.length > 0) && (
-                <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                  <p className="text-xs text-slate-500 dark:text-slate-400 text-center mb-1">
-                    Oder passwortlos anmelden
-                  </p>
-                  {webAuthnSupported && (
+                    {!initialized && (
+                      <div>
+                        <label
+                          htmlFor="auth-password-confirm"
+                          className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                        >
+                          Passwort bestätigen
+                        </label>
+                        <div className="relative">
+                          <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <input
+                            id="auth-password-confirm"
+                            type="password"
+                            autoComplete="new-password"
+                            required
+                            minLength={8}
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            placeholder="Passwort wiederholen"
+                            className="w-full h-11 pl-10 pr-3.5 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#6B21A8]/30 focus:border-[#6B21A8]"
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <button
-                      type="button"
-                      disabled={passkeyBusy}
-                      onClick={handlePasskeyLogin}
-                      className="w-full h-11 px-4 rounded-lg bg-slate-50 dark:bg-[#111318] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2.5 transition-colors disabled:opacity-50 cursor-pointer"
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full h-11 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] active:scale-[0.99] text-white text-sm font-medium transition-all disabled:opacity-50 cursor-pointer"
                     >
-                      <Fingerprint className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
-                      <span>{passkeyBusy ? 'Warte auf Passkey…' : 'Mit Passkey anmelden'}</span>
+                      {submitting
+                        ? 'Bitte warten…'
+                        : initialized
+                          ? 'Anmelden'
+                          : 'Admin-Konto erstellen & starten'}
                     </button>
+                  </form>
+
+                  {initialized && (webAuthnSupported || ssoProviders.length > 0) && (
+                    <div className="mt-6 pt-6 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 text-center mb-1">
+                        Oder passwortlos anmelden
+                      </p>
+                      {webAuthnSupported && (
+                        <button
+                          type="button"
+                          disabled={passkeyBusy}
+                          onClick={handlePasskeyLogin}
+                          className="w-full h-11 px-4 rounded-lg bg-slate-50 dark:bg-[#111318] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2.5 transition-colors disabled:opacity-50 cursor-pointer"
+                        >
+                          <Fingerprint className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
+                          <span>{passkeyBusy ? 'Warte auf Passkey…' : 'Mit Passkey anmelden'}</span>
+                        </button>
+                      )}
+                      {ssoProviders.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleSsoClick(p.id)}
+                          className="w-full h-11 px-4 rounded-lg bg-slate-50 dark:bg-[#111318] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
+                        >
+                          <KeyRound className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
+                          <span>Mit {p.name} anmelden</span>
+                        </button>
+                      ))}
+                    </div>
                   )}
-                  {ssoProviders.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => handleSsoClick(p.id)}
-                      className="w-full h-11 px-4 rounded-lg bg-slate-50 dark:bg-[#111318] hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-200 flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
-                    >
-                      <KeyRound className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
-                      <span>Mit {p.name} anmelden</span>
-                    </button>
-                  ))}
-                </div>
+                </>
               )}
             </>
           )}

@@ -23,6 +23,7 @@ import type {
   PermissionLevel,
   Section,
   ShareTargetType,
+  SsoAuthPolicy,
   SsoProviderAdmin,
   SsoProviderPublic,
   StorageConfigInput,
@@ -114,6 +115,71 @@ export const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const LEGACY_SQLITE_PATH = path.join(DATA_DIR, 'onenode.db');
 const SQLITE_PATH = path.join(DATA_DIR, 'inkfolio.db');
 const RUNTIME_ENGINE_CONFIG_PATH = path.join(DATA_DIR, 'db-engine.json');
+const CONFIG_KEY_PATH = path.join(DATA_DIR, '.config-key');
+const CONFIG_SECRET_PREFIX = 'enc:v1:';
+
+function getOrCreateConfigKey(): Buffer {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  if (fs.existsSync(CONFIG_KEY_PATH)) {
+    const raw = fs.readFileSync(CONFIG_KEY_PATH, 'utf8').trim();
+    if (/^[0-9a-f]{64}$/i.test(raw)) {
+      return Buffer.from(raw, 'hex');
+    }
+  }
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(CONFIG_KEY_PATH, `${key.toString('hex')}\n`, { encoding: 'utf8', mode: 0o600 });
+  try {
+    fs.chmodSync(CONFIG_KEY_PATH, 0o600);
+  } catch {
+    // Best-effort permission hardening on platforms/filesystems that support POSIX modes
+  }
+  return key;
+}
+
+export function encryptConfigSecret(plain: string): string {
+  if (!plain) return '';
+  const key = getOrCreateConfigKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${CONFIG_SECRET_PREFIX}${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptConfigSecret(encoded: string | undefined): string {
+  if (!encoded || !encoded.startsWith(CONFIG_SECRET_PREFIX)) return '';
+  const parts = encoded.slice(CONFIG_SECRET_PREFIX.length).split(':');
+  if (parts.length !== 3) return '';
+  try {
+    const key = getOrCreateConfigKey();
+    const iv = Buffer.from(parts[0], 'hex');
+    const tag = Buffer.from(parts[1], 'hex');
+    const ciphertext = Buffer.from(parts[2], 'hex');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+interface PersistedEngineConfig {
+  activeEngine?: 'sqlite' | 'mariadb';
+  mariadb?: Omit<MariaDbCredentials, 'password'> & { password?: string };
+  passwordEncrypted?: string;
+}
+
+function writeEngineConfig(config: PersistedEngineConfig): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmpPath = `${RUNTIME_ENGINE_CONFIG_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
+  fs.renameSync(tmpPath, RUNTIME_ENGINE_CONFIG_PATH);
+  try {
+    fs.chmodSync(RUNTIME_ENGINE_CONFIG_PATH, 0o600);
+  } catch {
+    // Best-effort permission hardening
+  }
+}
 
 const SQLITE_SCHEMA = `
 PRAGMA foreign_keys = ON;
@@ -678,6 +744,11 @@ class SqliteAdapter implements DatabaseAdapter {
   }
 
   async close(): Promise<void> {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Ignore checkpoint errors if database is already closing
+    }
     this.db.close();
   }
 }
@@ -777,58 +848,175 @@ let runtimeMariaDbMeta: Omit<MariaDbCredentials, 'password'> & { hasPassword: bo
   hasPassword: Boolean(process.env.MARIADB_PASSWORD),
 };
 let activeMariaDbPassword = process.env.MARIADB_PASSWORD || '';
+let dbFallbackWarning: string | null = null;
+let storageInitWarning: string | null = null;
+
+async function connectMariaDbWithRetry(
+  creds: MariaDbCredentials,
+  maxAttempts = 15
+): Promise<MariaDbAdapter> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const adapter = new MariaDbAdapter(creds);
+    try {
+      await adapter.initSchema();
+      return adapter;
+    } catch (err) {
+      lastError = err;
+      await adapter.close().catch(() => {});
+      if (attempt < maxAttempts) {
+        const delayMs = Math.min(3000, attempt * 1000);
+        console.warn(
+          `MariaDB connection attempt ${attempt}/${maxAttempts} failed (${(err as Error).message}). Retrying in ${delayMs}ms...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
 
 export async function initializeDatabase(): Promise<void> {
-  // Check if MariaDB was configured via env or saved engine config
+  dbFallbackWarning = null;
+
+  // Read persisted engine config once so partial ENV vars can also merge cleanly with it
+  let persistedConfig: PersistedEngineConfig | null = null;
+  let persistedPassword = '';
+  let hadLegacyPlaintextPassword = false;
+  if (fs.existsSync(RUNTIME_ENGINE_CONFIG_PATH)) {
+    try {
+      persistedConfig = JSON.parse(
+        fs.readFileSync(RUNTIME_ENGINE_CONFIG_PATH, 'utf8')
+      ) as PersistedEngineConfig;
+      const decrypted = decryptConfigSecret(persistedConfig.passwordEncrypted);
+      const legacyPlain =
+        typeof persistedConfig.mariadb?.password === 'string'
+          ? persistedConfig.mariadb.password
+          : '';
+      if (decrypted) {
+        persistedPassword = decrypted;
+      } else if (legacyPlain) {
+        persistedPassword = legacyPlain;
+        hadLegacyPlaintextPassword = true;
+      }
+    } catch (err) {
+      console.error('Failed to parse data/db-engine.json:', (err as Error).message);
+    }
+  }
+
+  // 1. Check if MariaDB is explicitly configured via environment variables (ENV always takes precedence)
   if (
     process.env.MARIADB_HOST &&
     process.env.MARIADB_DATABASE &&
     process.env.MARIADB_USER &&
-    process.env.MARIADB_PASSWORD
+    (process.env.MARIADB_PASSWORD || persistedPassword)
   ) {
+    const envCreds: MariaDbCredentials = {
+      host: process.env.MARIADB_HOST.trim(),
+      port: Number(process.env.MARIADB_PORT || 3306),
+      database: process.env.MARIADB_DATABASE.trim(),
+      user: process.env.MARIADB_USER.trim(),
+      password: process.env.MARIADB_PASSWORD || persistedPassword,
+      ssl: process.env.MARIADB_SSL === 'true',
+    };
+    runtimeMariaDbMeta = {
+      host: envCreds.host,
+      port: envCreds.port,
+      database: envCreds.database,
+      user: envCreds.user,
+      ssl: envCreds.ssl,
+      hasPassword: true,
+    };
+    activeMariaDbPassword = envCreds.password;
     try {
-      const adapter = new MariaDbAdapter({
-        host: process.env.MARIADB_HOST,
-        port: Number(process.env.MARIADB_PORT || 3306),
-        database: process.env.MARIADB_DATABASE,
-        user: process.env.MARIADB_USER,
-        password: process.env.MARIADB_PASSWORD,
-        ssl: process.env.MARIADB_SSL === 'true',
-      });
-      await adapter.initSchema();
+      const adapter = await connectMariaDbWithRetry(envCreds);
       activeAdapter = adapter;
+      dbFallbackWarning = null;
+      console.log(`Connected to MariaDB (${envCreds.host}:${envCreds.port}/${envCreds.database}) via ENV.`);
       await initializeStorageFromDb();
       return;
     } catch (err) {
-      console.warn('MariaDB env connection failed, falling back to SQLite:', (err as Error).message);
+      const msg = (err as Error).message;
+      dbFallbackWarning = `MariaDB-Verbindung über Umgebungsvariablen (${envCreds.host}:${envCreds.port}/${envCreds.database}) fehlgeschlagen: ${msg}. Temporärer Fallback auf SQLite aktiv.`;
+      console.error(
+        'MariaDB ENV connection failed after retries, falling back to SQLite:',
+        msg
+      );
     }
   }
 
-  if (fs.existsSync(RUNTIME_ENGINE_CONFIG_PATH)) {
+  // 2. Otherwise check persisted engine config in data/db-engine.json (WebUI MariaDB migration)
+  if (persistedConfig) {
     try {
-      const parsed = JSON.parse(fs.readFileSync(RUNTIME_ENGINE_CONFIG_PATH, 'utf8')) as {
-        activeEngine?: 'sqlite' | 'mariadb';
-        mariadb?: Omit<MariaDbCredentials, 'password'>;
-      };
-      if (parsed.mariadb) {
-        runtimeMariaDbMeta = {
-          ...parsed.mariadb,
-          hasPassword: Boolean(process.env.MARIADB_PASSWORD),
+      const effectivePassword = process.env.MARIADB_PASSWORD || persistedPassword;
+      if (persistedConfig.mariadb) {
+        const cleanMeta = {
+          host: (process.env.MARIADB_HOST || persistedConfig.mariadb.host || '').trim(),
+          port: Number(process.env.MARIADB_PORT || persistedConfig.mariadb.port || 3306),
+          database: (process.env.MARIADB_DATABASE || persistedConfig.mariadb.database || 'inkfolio').trim(),
+          user: (process.env.MARIADB_USER || persistedConfig.mariadb.user || '').trim(),
+          ssl:
+            process.env.MARIADB_SSL !== undefined
+              ? process.env.MARIADB_SSL === 'true'
+              : Boolean(persistedConfig.mariadb.ssl),
         };
+        runtimeMariaDbMeta = {
+          ...cleanMeta,
+          hasPassword: Boolean(effectivePassword),
+        };
+        if (effectivePassword) {
+          activeMariaDbPassword = effectivePassword;
+        }
+
+        // Automatically upgrade legacy plaintext password in db-engine.json to AES-256-GCM encrypted form
+        if (hadLegacyPlaintextPassword && effectivePassword) {
+          try {
+            writeEngineConfig({
+              activeEngine: persistedConfig.activeEngine,
+              mariadb: cleanMeta,
+              passwordEncrypted: encryptConfigSecret(effectivePassword),
+            });
+          } catch {
+            // Best-effort upgrade
+          }
+        }
+
+        if (persistedConfig.activeEngine === 'mariadb' && cleanMeta.host && cleanMeta.database && cleanMeta.user && effectivePassword) {
+          const creds: MariaDbCredentials = {
+            ...cleanMeta,
+            password: effectivePassword,
+          };
+          const adapter = await connectMariaDbWithRetry(creds);
+          activeAdapter = adapter;
+          dbFallbackWarning = null;
+          console.log(
+            `Connected to persisted MariaDB (${creds.host}:${creds.port}/${creds.database}).`
+          );
+        } else if (persistedConfig.activeEngine === 'mariadb') {
+          dbFallbackWarning =
+            'MariaDB war als aktive Datenbank gespeichert, aber das Passwort konnte nach dem Neustart nicht geladen werden (prüfe das Volume /app/data oder setze MARIADB_PASSWORD). Fallback auf SQLite aktiv.';
+          console.error(
+            'MariaDB is configured as active in data/db-engine.json, but no password could be loaded (neither encrypted in db-engine.json nor via MARIADB_PASSWORD). Falling back to SQLite.'
+          );
+        }
       }
-      if (parsed.activeEngine === 'mariadb' && parsed.mariadb && process.env.MARIADB_PASSWORD) {
-        const adapter = new MariaDbAdapter({
-          ...parsed.mariadb,
-          password: process.env.MARIADB_PASSWORD,
-        });
-        await adapter.initSchema();
-        activeAdapter = adapter;
-      }
-    } catch {
-      // Fall back cleanly to SQLite
+    } catch (err) {
+      const msg = (err as Error).message;
+      dbFallbackWarning = `Gespeicherte MariaDB-Verbindung konnte beim Start nicht wiederhergestellt werden (${msg}). Temporärer Fallback auf SQLite aktiv.`;
+      console.error(
+        'Failed to restore persisted MariaDB engine config, falling back to SQLite:',
+        msg
+      );
     }
   }
   await initializeStorageFromDb();
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (activeAdapter && activeAdapter !== sqliteAdapter) {
+    await activeAdapter.close().catch(() => {});
+  }
+  await sqliteAdapter.close().catch(() => {});
 }
 
 export function getDb(): DatabaseAdapter {
@@ -2143,7 +2331,7 @@ export async function searchAccessiblePages(
 
 export async function listSsoProvidersPublic(): Promise<SsoProviderPublic[]> {
   const rows = await activeAdapter.queryAll<StoredSsoRow>(
-    'SELECT id, name, provider_type, enabled FROM sso_providers WHERE enabled = 1 ORDER BY name ASC'
+    'SELECT id, name, provider_type, enabled FROM sso_providers WHERE enabled <> 0 ORDER BY name ASC'
   );
   return rows.map((r) => ({
     id: r.id,
@@ -2294,8 +2482,14 @@ export async function getDatabaseStatus(): Promise<DatabaseStatus> {
       user: runtimeMariaDbMeta.user,
       ssl: runtimeMariaDbMeta.ssl,
       hasPassword: Boolean(activeMariaDbPassword || runtimeMariaDbMeta.hasPassword),
-      configuredViaEnv: Boolean(process.env.MARIADB_HOST),
+      configuredViaEnv: Boolean(
+        process.env.MARIADB_HOST &&
+          process.env.MARIADB_DATABASE &&
+          process.env.MARIADB_USER &&
+          process.env.MARIADB_PASSWORD
+      ),
     },
+    fallbackWarning: dbFallbackWarning,
   };
 }
 
@@ -2335,8 +2529,11 @@ export async function migrateToMariaDb(
     'notebooks',
     'notebook_permissions',
     'notebook_user_permissions',
+    'notebook_versions',
     'sections',
+    'section_user_permissions',
     'pages',
+    'page_user_permissions',
     'page_blocks',
     'ink_strokes',
     'page_attachments',
@@ -2347,6 +2544,11 @@ export async function migrateToMariaDb(
     'user_passkeys',
   ] as const;
 
+  const existingTargetSettings = await target
+    .queryAll<{ setting_key: string }>('SELECT setting_key FROM app_settings')
+    .catch(() => []);
+  const targetHasSettings = existingTargetSettings.length > 0;
+
   const migratedRows: Record<string, number> = {};
 
   for (const table of tablesInOrder) {
@@ -2355,21 +2557,32 @@ export async function migrateToMariaDb(
     for (const row of rows) {
       const cols = Object.keys(row);
       const placeholders = cols.map(() => '?').join(', ');
-      const updateClause = cols.map((c) => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
       const values = cols.map((c) => row[c] ?? null);
-      await target.execute(
-        `INSERT INTO \`${table}\` (${cols.map((c) => `\`${c}\``).join(', ')})
-         VALUES (${placeholders})
-         ON DUPLICATE KEY UPDATE ${updateClause}`,
-        values
-      );
+      if (table === 'app_settings' && targetHasSettings) {
+        // Preserve newer settings already stored in MariaDB instead of overwriting with stale SQLite defaults
+        await target.execute(
+          `INSERT IGNORE INTO \`${table}\` (${cols.map((c) => `\`${c}\``).join(', ')})
+           VALUES (${placeholders})`,
+          values
+        );
+      } else {
+        const updateClause = cols.map((c) => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
+        await target.execute(
+          `INSERT INTO \`${table}\` (${cols.map((c) => `\`${c}\``).join(', ')})
+           VALUES (${placeholders})
+           ON DUPLICATE KEY UPDATE ${updateClause}`,
+          values
+        );
+      }
       migratedRows[table] += 1;
     }
   }
 
   // Hot-swap runtime database to MariaDB
+  const previousAdapter = activeAdapter;
   activeAdapter = target;
   activeMariaDbPassword = effectivePassword;
+  dbFallbackWarning = null;
   runtimeMariaDbMeta = {
     host: creds.host,
     port: creds.port,
@@ -2379,29 +2592,71 @@ export async function migrateToMariaDb(
     hasPassword: Boolean(effectivePassword),
   };
 
-  // Persist non-secret connection metadata only (never store DB password in plaintext files)
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(
-    RUNTIME_ENGINE_CONFIG_PATH,
-    JSON.stringify(
-      {
-        activeEngine: 'mariadb',
-        mariadb: {
-          host: creds.host,
-          port: creds.port,
-          database: creds.database,
-          user: creds.user,
-          ssl: creds.ssl,
-        },
-      },
-      null,
-      2
-    ),
-    'utf8'
-  );
+  if (previousAdapter !== sqliteAdapter && previousAdapter !== target) {
+    await previousAdapter.close().catch(() => {});
+  }
+
+  // Persist connection metadata with AES-256-GCM encrypted password (mode 0600, never plaintext)
+  writeEngineConfig({
+    activeEngine: 'mariadb',
+    mariadb: {
+      host: creds.host,
+      port: creds.port,
+      database: creds.database,
+      user: creds.user,
+      ssl: creds.ssl,
+    },
+    passwordEncrypted: effectivePassword ? encryptConfigSecret(effectivePassword) : undefined,
+  });
+
+  await initializeStorageFromDb();
 
   return {
     migratedRows,
+    serverVersion: versionRow?.version || 'MariaDB',
+  };
+}
+
+export async function connectExistingMariaDb(
+  creds: MariaDbCredentials
+): Promise<{ serverVersion: string }> {
+  const effectivePassword = creds.password || activeMariaDbPassword;
+  const target = new MariaDbAdapter({ ...creds, password: effectivePassword });
+  await target.initSchema();
+  const versionRow = await target.queryOne<{ version: string }>('SELECT VERSION() AS version');
+
+  const previousAdapter = activeAdapter;
+  activeAdapter = target;
+  activeMariaDbPassword = effectivePassword;
+  dbFallbackWarning = null;
+  runtimeMariaDbMeta = {
+    host: creds.host,
+    port: creds.port,
+    database: creds.database,
+    user: creds.user,
+    ssl: creds.ssl,
+    hasPassword: Boolean(effectivePassword),
+  };
+
+  if (previousAdapter !== sqliteAdapter && previousAdapter !== target) {
+    await previousAdapter.close().catch(() => {});
+  }
+
+  writeEngineConfig({
+    activeEngine: 'mariadb',
+    mariadb: {
+      host: creds.host,
+      port: creds.port,
+      database: creds.database,
+      user: creds.user,
+      ssl: creds.ssl,
+    },
+    passwordEncrypted: effectivePassword ? encryptConfigSecret(effectivePassword) : undefined,
+  });
+
+  await initializeStorageFromDb();
+
+  return {
     serverVersion: versionRow?.version || 'MariaDB',
   };
 }
@@ -2412,12 +2667,21 @@ export async function switchBackToSqlite(): Promise<void> {
     activeAdapter = sqliteAdapter;
     await prev.close();
   }
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(
-    RUNTIME_ENGINE_CONFIG_PATH,
-    JSON.stringify({ activeEngine: 'sqlite', mariadb: runtimeMariaDbMeta }, null, 2),
-    'utf8'
-  );
+  dbFallbackWarning = null;
+  writeEngineConfig({
+    activeEngine: 'sqlite',
+    mariadb: {
+      host: runtimeMariaDbMeta.host,
+      port: runtimeMariaDbMeta.port,
+      database: runtimeMariaDbMeta.database,
+      user: runtimeMariaDbMeta.user,
+      ssl: runtimeMariaDbMeta.ssl,
+    },
+    passwordEncrypted: activeMariaDbPassword
+      ? encryptConfigSecret(activeMariaDbPassword)
+      : undefined,
+  });
+  await initializeStorageFromDb();
 }
 
 function escapeSqlValue(v: unknown): string {
@@ -2444,8 +2708,11 @@ export async function exportMariaDbSqlDump(): Promise<string> {
     'notebooks',
     'notebook_permissions',
     'notebook_user_permissions',
+    'notebook_versions',
     'sections',
+    'section_user_permissions',
     'pages',
+    'page_user_permissions',
     'page_blocks',
     'ink_strokes',
     'page_attachments',
@@ -2505,6 +2772,52 @@ export async function setUploadSettings(maxUploadSizeMb: number): Promise<Upload
     );
   }
   return { maxUploadSizeMb: clamped };
+}
+
+// --- SSO-Only Login Policy (WebUI setting with strict SSO_ONLY ENV override) ---
+
+export function parseSsoOnlyEnv(raw: string | undefined = process.env.SSO_ONLY): boolean | null {
+  if (raw === undefined || raw === null) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return null;
+  if (normalized === 'true' || normalized === '1' || normalized === 'yes' || normalized === 'on') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0' || normalized === 'no' || normalized === 'off') {
+    return false;
+  }
+  return null;
+}
+
+export async function getSsoAuthPolicy(): Promise<SsoAuthPolicy> {
+  const row = await activeAdapter.queryOne<{ setting_value: string }>(
+    "SELECT setting_value FROM app_settings WHERE setting_key = 'sso_only_login'"
+  );
+  const rawDb = (row?.setting_value ?? '').trim().toLowerCase();
+  const dbValue = rawDb === 'true' || rawDb === '1';
+  const envValue = parseSsoOnlyEnv();
+  const envControlled = envValue !== null;
+  const effective = envControlled ? envValue : dbValue;
+  return { effective, dbValue, envControlled, envValue };
+}
+
+export async function setSsoOnlySetting(enabled: boolean): Promise<SsoAuthPolicy> {
+  const serialized = enabled ? 'true' : 'false';
+  const existing = await activeAdapter.queryOne<{ setting_key: string }>(
+    "SELECT setting_key FROM app_settings WHERE setting_key = 'sso_only_login'"
+  );
+  if (existing) {
+    await activeAdapter.execute(
+      "UPDATE app_settings SET setting_value = ? WHERE setting_key = 'sso_only_login'",
+      [serialized]
+    );
+  } else {
+    await activeAdapter.execute(
+      "INSERT INTO app_settings (setting_key, setting_value) VALUES ('sso_only_login', ?)",
+      [serialized]
+    );
+  }
+  return getSsoAuthPolicy();
 }
 
 // --- User Directory & Direct Notebook User Sharing ---
@@ -4748,6 +5061,14 @@ export async function readAttachmentRangeFromStorage(
   return null;
 }
 
+function decodeMaybeEncryptedSecret(raw: string | undefined): string {
+  if (!raw) return '';
+  if (raw.startsWith(CONFIG_SECRET_PREFIX)) {
+    return decryptConfigSecret(raw);
+  }
+  return raw;
+}
+
 async function loadSavedStorageConfigFromDb(): Promise<StoredStorageConfig> {
   const defaultCfg = createDefaultStorageConfig();
   if (isStorageEnvControlled()) {
@@ -4759,6 +5080,8 @@ async function loadSavedStorageConfigFromDb(): Promise<StoredStorageConfig> {
   if (!row?.setting_value) return defaultCfg;
   try {
     const parsed = JSON.parse(row.setting_value) as Partial<StoredStorageConfig>;
+    const savedS3Secret = decodeMaybeEncryptedSecret(parsed.s3?.secretAccessKey);
+    const savedWebdavPass = decodeMaybeEncryptedSecret(parsed.webdav?.password);
     return {
       driver: parsed.driver === 's3' || parsed.driver === 'webdav' ? parsed.driver : 'local',
       localSubdir: parsed.localSubdir || defaultCfg.localSubdir,
@@ -4769,14 +5092,14 @@ async function loadSavedStorageConfigFromDb(): Promise<StoredStorageConfig> {
         prefix: parsed.s3?.prefix ?? defaultCfg.s3.prefix,
         accessKeyId: parsed.s3?.accessKeyId ?? defaultCfg.s3.accessKeyId,
         secretAccessKey:
-          process.env.S3_SECRET_ACCESS_KEY || parsed.s3?.secretAccessKey || defaultCfg.s3.secretAccessKey,
+          process.env.S3_SECRET_ACCESS_KEY || savedS3Secret || defaultCfg.s3.secretAccessKey,
         forcePathStyle: parsed.s3?.forcePathStyle !== false,
       },
       webdav: {
         url: parsed.webdav?.url ?? defaultCfg.webdav.url,
         basePath: parsed.webdav?.basePath ?? defaultCfg.webdav.basePath,
         username: parsed.webdav?.username ?? defaultCfg.webdav.username,
-        password: process.env.WEBDAV_PASSWORD || parsed.webdav?.password || defaultCfg.webdav.password,
+        password: process.env.WEBDAV_PASSWORD || savedWebdavPass || defaultCfg.webdav.password,
       },
     };
   } catch {
@@ -4785,7 +5108,18 @@ async function loadSavedStorageConfigFromDb(): Promise<StoredStorageConfig> {
 }
 
 async function saveStorageConfigToDb(cfg: StoredStorageConfig): Promise<void> {
-  const value = JSON.stringify(cfg);
+  const toPersist: StoredStorageConfig = {
+    ...cfg,
+    s3: {
+      ...cfg.s3,
+      secretAccessKey: cfg.s3.secretAccessKey ? encryptConfigSecret(cfg.s3.secretAccessKey) : '',
+    },
+    webdav: {
+      ...cfg.webdav,
+      password: cfg.webdav.password ? encryptConfigSecret(cfg.webdav.password) : '',
+    },
+  };
+  const value = JSON.stringify(toPersist);
   const existing = await activeAdapter.queryOne<{ setting_key: string }>(
     "SELECT setting_key FROM app_settings WHERE setting_key = 'storage_config'"
   );
@@ -4803,19 +5137,29 @@ async function saveStorageConfigToDb(cfg: StoredStorageConfig): Promise<void> {
 }
 
 export async function initializeStorageFromDb(): Promise<void> {
+  storageInitWarning = null;
   const cfg = await loadSavedStorageConfigFromDb();
   try {
     const provider = createStorageProvider(cfg);
     setActiveStorage(cfg, provider);
-    // Ensure existing notebooks are present in folder storage on first boot
-    const existingEntries = await provider.listPrefix('notebooks').catch(() => []);
-    if (existingEntries.length === 0) {
-      await syncAllNotebooksToStorage(provider, provider).catch(() => {});
-    }
+    // Run non-blocking first-boot check in the background; only sync if listing succeeded and was genuinely empty
+    void provider
+      .listPrefix('notebooks')
+      .then((existingEntries) => {
+        if (existingEntries.length === 0) {
+          return syncAllNotebooksToStorage(provider, provider).catch(() => {});
+        }
+        return undefined;
+      })
+      .catch(() => {
+        // Remote storage momentarily unreachable on boot; keep configured driver active without blocking startup
+      });
   } catch (err) {
+    const msg = (err as Error).message;
+    storageInitWarning = `Gespeichertes Speicher-Backend (${cfg.driver.toUpperCase()}) konnte beim Start nicht initialisiert werden (${msg}). Temporärer Fallback auf lokalen Speicher aktiv.`;
     console.warn(
       `Configured storage driver (${cfg.driver}) failed to initialize, falling back to local folder storage:`,
-      (err as Error).message
+      msg
     );
     const fallbackCfg: StoredStorageConfig = { ...cfg, driver: 'local' };
     setActiveStorage(fallbackCfg, createStorageProvider(fallbackCfg));
@@ -4969,6 +5313,7 @@ export async function getStorageStatus(): Promise<StorageStatus> {
     },
     envControlled: isStorageEnvControlled(),
     encryption: getStorageEncryptionStatus(provider.driver),
+    initWarning: storageInitWarning,
   };
 }
 
@@ -5020,6 +5365,7 @@ export async function configureAndMigrateStorage(input: StorageConfigInput): Pro
 
   await saveStorageConfigToDb(merged);
   setActiveStorage(merged, nextProvider);
+  storageInitWarning = null;
   const status = await getStorageStatus();
   return { ok: true, details: testRes.details, migrated, status };
 }

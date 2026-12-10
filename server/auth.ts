@@ -1,10 +1,39 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { findUserById, toPublicUser } from './db.ts';
 import type { User } from '../src/types.ts';
 
-// Session signing secret: uses env var if provided, otherwise ephemeral in-memory random 32 bytes
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+function resolveSessionSecret(): string {
+  if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.trim().length > 0) {
+    return process.env.SESSION_SECRET.trim();
+  }
+  const dataDir = path.resolve(process.cwd(), 'data');
+  const secretPath = path.join(dataDir, '.session-secret');
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) {
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, `${generated}\n`, { encoding: 'utf8', mode: 0o600 });
+    try {
+      fs.chmodSync(secretPath, 0o600);
+    } catch {
+      // Ignore chmod errors on filesystems without POSIX permissions
+    }
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+// Session signing secret: uses SESSION_SECRET env if provided, otherwise persisted in data/.session-secret
+const SESSION_SECRET = resolveSessionSecret();
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
 export function hashPassword(password: string): string {

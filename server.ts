@@ -7,6 +7,7 @@ import {
   applyNotebookBackgroundColor,
   clearPageStrokes,
   configureAndMigrateStorage,
+  connectExistingMariaDb,
   createNotebook,
   createNotebookVersion,
   createPage,
@@ -35,6 +36,7 @@ import {
   getSectionById,
   getShareLinkById,
   getShareLinkByToken,
+  getSsoAuthPolicy,
   getSsoProviderRaw,
   getStorageStatus,
   getTrashItemMeta,
@@ -44,6 +46,7 @@ import {
   getUserNotebookPermission,
   getUserPagePermission,
   getUserSectionPermission,
+  closeDatabase,
   initializeDatabase,
   listNotebooksForUser,
   listNotebookUserPermissions,
@@ -80,6 +83,7 @@ import {
   saveStroke,
   searchAccessiblePages,
   seedInitialNotebookForAdmin,
+  setSsoOnlySetting,
   setTrashSettings,
   setUploadSettings,
   softDeleteNotebook,
@@ -252,6 +256,14 @@ async function startServer(): Promise<void> {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '10mb' }));
 
+  // Prevent browsers and reverse proxies from caching auth status, settings, or API responses across restarts
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
+
   const httpServer = http.createServer(app);
   const realtime = new RealtimeHub(httpServer);
 
@@ -268,10 +280,12 @@ async function startServer(): Promise<void> {
     try {
       const count = await getUserCount();
       const ssoProviders = await listSsoProvidersPublic();
+      const ssoPolicy = await getSsoAuthPolicy();
       const callbackUrl = `${getAppBaseUrl(req)}/auth/sso/callback`;
       res.json({
         initialized: count > 0,
         ssoProviders,
+        ssoOnly: count > 0 && ssoPolicy.effective,
         callbackUrl,
       });
     } catch (err) {
@@ -321,6 +335,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/login', async (req, res) => {
     try {
+      const ssoPolicy = await getSsoAuthPolicy();
+      if (ssoPolicy.effective) {
+        res.status(403).json({
+          error: 'Lokale Anmeldung ist deaktiviert. Bitte über SSO anmelden.',
+        });
+        return;
+      }
+
       const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -372,6 +394,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/login/2fa', async (req, res) => {
     try {
+      const ssoPolicy = await getSsoAuthPolicy();
+      if (ssoPolicy.effective) {
+        res.status(403).json({
+          error: 'Lokale Anmeldung ist deaktiviert. Bitte über SSO anmelden.',
+        });
+        return;
+      }
+
       const mfaToken = typeof req.body?.mfaToken === 'string' ? req.body.mfaToken.trim() : '';
       const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
       if (!mfaToken || !code) {
@@ -721,6 +751,14 @@ async function startServer(): Promise<void> {
   // Passkey passwordless login (public)
   app.post('/api/auth/passkeys/login/options', async (req, res) => {
     try {
+      const ssoPolicy = await getSsoAuthPolicy();
+      if (ssoPolicy.effective) {
+        res.status(403).json({
+          error: 'Lokale Anmeldung ist deaktiviert. Bitte über SSO anmelden.',
+        });
+        return;
+      }
+
       const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
       let userPasskeys = undefined;
       if (username) {
@@ -741,6 +779,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/passkeys/login/verify', async (req, res) => {
     try {
+      const ssoPolicy = await getSsoAuthPolicy();
+      if (ssoPolicy.effective) {
+        res.status(403).json({
+          error: 'Lokale Anmeldung ist deaktiviert. Bitte über SSO anmelden.',
+        });
+        return;
+      }
+
       const challengeId = typeof req.body?.challengeId === 'string' ? req.body.challengeId.trim() : '';
       const response = req.body?.response;
       if (!challengeId || !response || typeof response !== 'object' || typeof response.id !== 'string') {
@@ -2916,8 +2962,43 @@ async function startServer(): Promise<void> {
   app.get('/api/admin/sso', requireAuth, requireAdmin, async (req, res) => {
     try {
       const providers = await listSsoProvidersAdmin();
+      const ssoOnlyPolicy = await getSsoAuthPolicy();
       const callbackUrl = `${getAppBaseUrl(req)}/auth/sso/callback`;
-      res.json({ providers, callbackUrl });
+      res.json({ providers, callbackUrl, ssoOnlyPolicy });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.put('/api/admin/sso/settings', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const currentPolicy = await getSsoAuthPolicy();
+      if (currentPolicy.envControlled) {
+        res.status(409).json({
+          error:
+            'Diese Einstellung wird über die Umgebungsvariable SSO_ONLY vorgegeben und kann im Webinterface nicht geändert werden.',
+        });
+        return;
+      }
+
+      if (typeof req.body?.ssoOnly !== 'boolean') {
+        res.status(400).json({ error: 'Ungültiger Wert für ssoOnly (boolean erwartet).' });
+        return;
+      }
+
+      if (req.body.ssoOnly) {
+        const activeProviders = await listSsoProvidersPublic();
+        if (activeProviders.length === 0) {
+          res.status(400).json({
+            error:
+              'Bitte zuerst mindestens einen aktiven SSO-Anbieter konfigurieren, bevor „Nur SSO-Anmeldung“ aktiviert wird.',
+          });
+          return;
+        }
+      }
+
+      const ssoOnlyPolicy = await setSsoOnlySetting(req.body.ssoOnly);
+      res.json({ ssoOnlyPolicy });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
@@ -2959,6 +3040,22 @@ async function startServer(): Promise<void> {
       assertSafeExternalUrl(String(b.tokenUrl));
       if (b.userInfoUrl) assertSafeExternalUrl(String(b.userInfoUrl));
 
+      const enabled = Boolean(b.enabled ?? true);
+      if (!enabled && typeof b.id === 'string' && b.id) {
+        const ssoPolicy = await getSsoAuthPolicy();
+        if (ssoPolicy.effective) {
+          const activeProviders = await listSsoProvidersPublic();
+          const remaining = activeProviders.filter((p) => p.id !== b.id);
+          if (remaining.length === 0) {
+            res.status(400).json({
+              error:
+                'Der letzte aktive SSO-Anbieter kann nicht deaktiviert werden, solange „Nur SSO-Anmeldung“ aktiv ist.',
+            });
+            return;
+          }
+        }
+      }
+
       const provider = await saveSsoProvider({
         id: typeof b.id === 'string' ? b.id : undefined,
         name: String(b.name),
@@ -2973,7 +3070,7 @@ async function startServer(): Promise<void> {
         clientSecret: typeof b.clientSecret === 'string' ? b.clientSecret : undefined,
         scopes: String(b.scopes || 'openid profile email'),
         autoProvision: Boolean(b.autoProvision ?? true),
-        enabled: Boolean(b.enabled ?? true),
+        enabled,
       });
       res.json({ provider });
     } catch (err) {
@@ -2983,6 +3080,18 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/admin/sso/:id', requireAuth, requireAdmin, async (req, res) => {
     try {
+      const ssoPolicy = await getSsoAuthPolicy();
+      if (ssoPolicy.effective) {
+        const activeProviders = await listSsoProvidersPublic();
+        const remaining = activeProviders.filter((p) => p.id !== req.params.id);
+        if (remaining.length === 0) {
+          res.status(400).json({
+            error:
+              'Der letzte aktive SSO-Anbieter kann nicht gelöscht werden, solange „Nur SSO-Anmeldung“ aktiv ist.',
+          });
+          return;
+        }
+      }
       await deleteSsoProvider(req.params.id);
       res.json({ ok: true });
     } catch (err) {
@@ -3040,6 +3149,28 @@ async function startServer(): Promise<void> {
       res.json({ ok: true, ...result, status });
     } catch (err) {
       res.status(400).json({ error: `Migration fehlgeschlagen: ${(err as Error).message}` });
+    }
+  });
+
+  app.post('/api/admin/database/connect-mariadb', requireAuth, requireAdmin, async (req, res) => {
+    try {
+      const { host, port, database, user, password, ssl } = req.body ?? {};
+      if (!host || !database || !user) {
+        res.status(400).json({ error: 'Host, Datenbankname und Benutzer sind erforderlich.' });
+        return;
+      }
+      const result = await connectExistingMariaDb({
+        host: String(host).trim(),
+        port: Number(port || 3306),
+        database: String(database).trim(),
+        user: String(user).trim(),
+        password: String(password || ''),
+        ssl: Boolean(ssl),
+      });
+      const status = await getDatabaseStatus();
+      res.json({ ok: true, ...result, status });
+    } catch (err) {
+      res.status(400).json({ error: `Verbindung fehlgeschlagen: ${(err as Error).message}` });
     }
   });
 
@@ -3207,8 +3338,17 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -3218,12 +3358,21 @@ export class ErrorOverlay extends HTMLElement {}
     console.log(`InkFolio server listening on http://0.0.0.0:${PORT}`);
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`Received ${signal}, shutting down InkFolio gracefully...`);
     httpServer.close(() => {
-      process.exit(0);
+      closeDatabase()
+        .catch(() => {})
+        .finally(() => process.exit(0));
     });
-    setTimeout(() => process.exit(1), 10_000).unref();
+    setTimeout(() => {
+      closeDatabase()
+        .catch(() => {})
+        .finally(() => process.exit(1));
+    }, 10_000).unref();
   };
   process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));

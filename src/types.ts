@@ -258,6 +258,13 @@ export interface SsoProviderAdmin extends SsoProviderPublic {
   createdAt: string;
 }
 
+export interface SsoAuthPolicy {
+  effective: boolean;
+  dbValue: boolean;
+  envControlled: boolean;
+  envValue: boolean | null;
+}
+
 export interface DatabaseStatus {
   activeEngine: 'sqlite' | 'mariadb';
   sqlitePath: string;
@@ -280,6 +287,7 @@ export interface DatabaseStatus {
     hasPassword: boolean;
     configuredViaEnv: boolean;
   };
+  fallbackWarning?: string | null;
 }
 
 export interface PresenceUser {
@@ -442,6 +450,7 @@ export interface StorageStatus {
   };
   envControlled: boolean;
   encryption: StorageEncryptionStatus;
+  initWarning?: string | null;
 }
 
 export interface PasskeyPublic {

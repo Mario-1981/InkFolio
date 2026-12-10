@@ -23,6 +23,7 @@ import type {
   SharedViewPayload,
   ShareLink,
   ShareTargetType,
+  SsoAuthPolicy,
   SsoProviderAdmin,
   SsoProviderPublic,
   StorageConfigInput,
@@ -59,7 +60,7 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
     headers.set('Authorization', `Bearer ${authToken}`);
   }
 
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(url, { cache: 'no-store', ...init, headers });
   const text = await res.text();
   let data: Record<string, unknown> = {};
   if (text) {
@@ -78,9 +79,12 @@ async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
 export const api = {
   // Auth & Setup
   getAuthStatus: () =>
-    request<{ initialized: boolean; ssoProviders: SsoProviderPublic[]; callbackUrl: string }>(
-      '/api/auth/status'
-    ),
+    request<{
+      initialized: boolean;
+      ssoProviders: SsoProviderPublic[];
+      ssoOnly: boolean;
+      callbackUrl: string;
+    }>('/api/auth/status'),
 
   setupInitialAdmin: (username: string, password: string) =>
     request<{ token: string; user: User }>('/api/auth/setup', {
@@ -575,7 +579,17 @@ export const api = {
 
   // Admin: SSO
   adminListSso: () =>
-    request<{ providers: SsoProviderAdmin[]; callbackUrl: string }>('/api/admin/sso'),
+    request<{
+      providers: SsoProviderAdmin[];
+      callbackUrl: string;
+      ssoOnlyPolicy: SsoAuthPolicy;
+    }>('/api/admin/sso'),
+
+  adminUpdateSsoSettings: (ssoOnly: boolean) =>
+    request<{ ssoOnlyPolicy: SsoAuthPolicy }>('/api/admin/sso/settings', {
+      method: 'PUT',
+      body: JSON.stringify({ ssoOnly }),
+    }),
 
   adminDiscoverOidc: (issuerUrl: string) =>
     request<{
@@ -642,6 +656,23 @@ export const api = {
       serverVersion: string;
       status: DatabaseStatus;
     }>('/api/admin/database/migrate-mariadb', {
+      method: 'POST',
+      body: JSON.stringify(creds),
+    }),
+
+  adminConnectMariaDb: (creds: {
+    host: string;
+    port: number;
+    database: string;
+    user: string;
+    password: string;
+    ssl: boolean;
+  }) =>
+    request<{
+      ok: boolean;
+      serverVersion: string;
+      status: DatabaseStatus;
+    }>('/api/admin/database/connect-mariadb', {
       method: 'POST',
       body: JSON.stringify(creds),
     }),

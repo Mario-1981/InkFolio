@@ -42,7 +42,7 @@
 - **Passwortrichtlinien & Selbstverwaltung:** Lokale Benutzer können ihr Passwort selbst ändern; Passwörter erfordern mindestens **8 Zeichen** sowie mindestens **3 von 4 Zeichenklassen** (Großbuchstaben, Kleinbuchstaben, Ziffern, Sonderzeichen)
 - **Zwei-Faktor-Authentifizierung (2FA / TOTP):** Einrichtung per lokal erzeugtem QR-Code für gängige Authenticator-Apps inkl. Einmal-Wiederherstellungscodes und Admin-Reset
 - **Passkeys (WebAuthn / FIDO2):** Passwortlose Anmeldung über Biometrie, Hardware-Sicherheitsschlüssel oder Passwort-Manager
-- **SSO / OAuth2 / OIDC:** Konfigurierbar im Admin-Panel oder über Umgebungsvariablen (z. B. Keycloak, Authentik, Microsoft Entra ID, Google, GitHub)
+- **SSO / OAuth2 / OIDC & optionaler SSO-Only-Modus:** Konfigurierbar im Admin-Panel oder über Umgebungsvariablen (z. B. Keycloak, Authentik, Microsoft Entra ID, Google, GitHub); lokale Passwort-/Passkey-Anmeldung lässt sich optional über WebUI oder `SSO_ONLY` (überschreibt immer die WebUI-Einstellung) sperren
 
 ### Datenbank, Ordner-Speicher & Verschlüsselung
 - **Flexible Datenbank:** Out-of-the-box mit **SQLite** (Node.js built-in `node:sqlite`) oder produktiv mit **MariaDB / MySQL** inklusive Live-Migration und SQL-Export im Admin-Panel
@@ -171,6 +171,7 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 | `MARIADB_PASSWORD` | Datenbank-Passwort | – |
 | `SSO_CLIENT_ID` | OAuth2/OIDC Client-ID | – |
 | `SSO_CLIENT_SECRET` | OAuth2/OIDC Client-Secret | – |
+| `SSO_ONLY` | Erzwingt oder deaktiviert „Nur SSO-Anmeldung“ (`true` / `false`); überschreibt immer die WebUI-Einstellung | *(leer = WebUI)* |
 | `STORAGE_DRIVER` | Speicher-Backend für Notizbuch-Ordner (`local`, `s3`, `webdav`) | `local` |
 | `LOCAL_STORAGE_SUBDIR` | Unterverzeichnis innerhalb von `data/` bei lokalem Speicher | `storage` |
 | `S3_ENDPOINT` | Endpunkt-URL eines S3-kompatiblen Speichers | – |

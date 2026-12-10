@@ -68,11 +68,22 @@ export default function App() {
   const publicShareToken = shareRouteMatch ? shareRouteMatch[1] : null;
 
   const [booting, setBooting] = useState(!publicShareToken);
+  const [authStatusError, setAuthStatusError] = useState<string | null>(null);
   const [initialized, setInitialized] = useState(false);
   const [ssoProviders, setSsoProviders] = useState<SsoProviderPublic[]>([]);
+  const [ssoOnly, setSsoOnly] = useState(false);
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<User | null>(null);
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('inkfolio_dark_mode');
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+      return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    } catch {
+      return false;
+    }
+  });
   const [view, setView] = useState<'workspace' | 'admin'>('workspace');
 
   // Navigation hierarchy state
@@ -151,27 +162,61 @@ export default function App() {
     }[]
   >([]);
 
-  // Sync dark mode class on <html>
+  // Sync dark mode class on <html> and persist preference
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      window.localStorage.setItem('inkfolio_dark_mode', darkMode ? 'true' : 'false');
+    } catch {
+      // Ignore storage quota / privacy mode errors
+    }
   }, [darkMode]);
 
-  // Load initial setup / auth status
-  const fetchAuthStatus = useCallback(async () => {
-    try {
-      const status = await api.getAuthStatus();
-      setInitialized(status.initialized);
-      setSsoProviders(status.ssoProviders);
-    } finally {
-      setBooting(false);
+  // Load initial setup / auth status with automatic retry (handles container restarts cleanly)
+  const fetchAuthStatus = useCallback(async (withRetries = false) => {
+    const maxAttempts = withRetries ? 4 : 1;
+    let lastError: string | null = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const status = await api.getAuthStatus();
+        setInitialized(status.initialized);
+        setSsoProviders(Array.isArray(status.ssoProviders) ? status.ssoProviders : []);
+        setSsoOnly(Boolean(status.ssoOnly));
+        setAuthStatusError(null);
+        setBooting(false);
+        return;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : 'Server nicht erreichbar';
+        if (attempt < maxAttempts) {
+          await new Promise((resolve) => setTimeout(resolve, attempt * 800));
+        }
+      }
     }
+    setAuthStatusError(lastError);
+    setBooting(false);
   }, []);
 
   useEffect(() => {
     if (!publicShareToken) {
-      fetchAuthStatus();
+      fetchAuthStatus(true);
     }
   }, [fetchAuthStatus, publicShareToken]);
+
+  // Refresh SSO & auth policy when returning to an unauthenticated login tab (e.g. after container restart)
+  useEffect(() => {
+    if (publicShareToken || (user && token)) return;
+    const handleFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        fetchAuthStatus(false);
+      }
+    };
+    window.addEventListener('focus', handleFocusOrVisible);
+    document.addEventListener('visibilitychange', handleFocusOrVisible);
+    return () => {
+      window.removeEventListener('focus', handleFocusOrVisible);
+      document.removeEventListener('visibilitychange', handleFocusOrVisible);
+    };
+  }, [fetchAuthStatus, publicShareToken, user, token]);
 
   // Load notebooks whenever user logs in
   const loadNotebooks = useCallback(async () => {
@@ -195,12 +240,25 @@ export default function App() {
     }
   }, [user]);
 
+  const loadUploadSettings = useCallback(async () => {
+    if (!user) return;
+    try {
+      const res = await api.getUploadSettings();
+      if (typeof res.maxUploadSizeMb === 'number') {
+        setMaxUploadSizeMb(res.maxUploadSizeMb);
+      }
+    } catch {
+      // Ignore background upload limit fetch error
+    }
+  }, [user]);
+
   useEffect(() => {
     if (user) {
       loadNotebooks();
       loadTrashSummary();
+      loadUploadSettings();
     }
-  }, [user, loadNotebooks, loadTrashSummary]);
+  }, [user, loadNotebooks, loadTrashSummary, loadUploadSettings]);
 
   useEffect(() => {
     if (!trashToast) return;
@@ -714,10 +772,36 @@ export default function App() {
   }
 
   if (!user || !token) {
+    if (authStatusError && !initialized && ssoProviders.length === 0) {
+      return (
+        <div className="min-h-screen w-full bg-[#F8F9FB] dark:bg-[#0E1015] flex items-center justify-center px-4">
+          <div className="w-full max-w-md bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-6 text-center space-y-4">
+            <h1 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+              Server wird gerade gestartet…
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              Der Anmeldestatus konnte noch nicht geladen werden ({authStatusError}).
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setBooting(true);
+                fetchAuthStatus(true);
+              }}
+              className="h-10 px-5 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-sm font-medium cursor-pointer"
+            >
+              Erneut verbinden
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <AuthGate
         initialized={initialized}
         ssoProviders={ssoProviders}
+        ssoOnly={ssoOnly}
         onAuthenticated={(newToken, authedUser) => {
           setToken(newToken);
           setUser(authedUser);
@@ -1768,9 +1852,13 @@ export default function App() {
               setTrashRetentionDays(days);
               loadTrashSummary();
             }}
+            onAuthConfigChanged={() => {
+              fetchAuthStatus(false);
+            }}
             onClose={() => {
               setAdminInitialTab('users');
               setView('workspace');
+              fetchAuthStatus(false);
             }}
           />
         ) : activePage ? (
