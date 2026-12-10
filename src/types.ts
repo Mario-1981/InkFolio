@@ -81,6 +81,7 @@ export interface TextBlock {
   bgOpacity?: number;
   locked?: boolean;
   zIndex?: number;
+  rotation?: number;
   updatedAt: string;
 }
 
@@ -163,6 +164,7 @@ export interface PageAttachment {
   bgOpacity?: number;
   locked?: boolean;
   zIndex?: number;
+  rotation?: number;
   mediaUrl: string;
   downloadUrl: string;
   createdBy: string;

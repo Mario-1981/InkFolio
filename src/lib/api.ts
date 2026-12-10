@@ -399,6 +399,7 @@ export const api = {
       bgOpacity?: number;
       locked?: boolean;
       zIndex?: number;
+      rotation?: number;
     }
   ) =>
     request<{ attachment: PageAttachment }>(

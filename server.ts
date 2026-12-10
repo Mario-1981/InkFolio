@@ -223,6 +223,18 @@ function sanitizeOptionalZIndex(value: unknown): number | undefined {
   return Math.max(1, Math.min(10000, Math.round(num)));
 }
 
+function sanitizeOptionalRotation(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return undefined;
+  let d = ((num % 360) + 360) % 360;
+  if (d > 180) d -= 360;
+  let rounded = Math.round(d * 10) / 10;
+  if (rounded <= -180) rounded = 180;
+  if (rounded === 0) rounded = 0;
+  return rounded;
+}
+
 async function ensureEnvBootstrapAdmin(): Promise<void> {
   const envUser = process.env.ADMIN_BOOTSTRAP_USERNAME?.trim();
   const envPass = process.env.ADMIN_BOOTSTRAP_PASSWORD;
@@ -1679,6 +1691,7 @@ async function startServer(): Promise<void> {
       const parsedBgColor = sanitizeOptionalHexColor(req.body?.bgColor);
       const parsedBgOpacity = sanitizeOptionalOpacity(req.body?.bgOpacity);
       const parsedZIndex = sanitizeOptionalZIndex(req.body?.zIndex);
+      const parsedRotation = sanitizeOptionalRotation(req.body?.rotation);
       const block: TextBlock = {
         id: req.params.blockId || generateId('blk'),
         pageId: page.id,
@@ -1691,6 +1704,7 @@ async function startServer(): Promise<void> {
         bgOpacity: parsedBgOpacity ?? (blockType === 'code' ? 100 : 90),
         locked: Boolean(req.body?.locked),
         zIndex: parsedZIndex,
+        rotation: parsedRotation ?? 0,
         updatedAt: nowIso(),
       };
       const saved = await upsertPageBlock(block);
@@ -2224,6 +2238,7 @@ async function startServer(): Promise<void> {
         bgOpacity?: number;
         locked?: boolean;
         zIndex?: number;
+        rotation?: number;
       } = {};
       if (req.body?.x !== undefined) attPatch.x = Math.max(8, Math.round(Number(req.body.x)));
       if (req.body?.y !== undefined) attPatch.y = Math.max(8, Math.round(Number(req.body.y)));
@@ -2240,6 +2255,8 @@ async function startServer(): Promise<void> {
       if (typeof req.body?.locked === 'boolean') attPatch.locked = req.body.locked;
       const parsedAttZIndex = sanitizeOptionalZIndex(req.body?.zIndex);
       if (parsedAttZIndex !== undefined) attPatch.zIndex = parsedAttZIndex;
+      const parsedAttRotation = sanitizeOptionalRotation(req.body?.rotation);
+      if (parsedAttRotation !== undefined) attPatch.rotation = parsedAttRotation;
 
       const updated = await updatePageAttachmentLayout(page.id, req.params.attId, attPatch);
       if (!updated) {

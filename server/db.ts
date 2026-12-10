@@ -286,6 +286,7 @@ CREATE TABLE IF NOT EXISTS page_blocks (
   bg_opacity REAL NOT NULL DEFAULT 90,
   locked INTEGER NOT NULL DEFAULT 0,
   z_index INTEGER NOT NULL DEFAULT 1,
+  rotation REAL NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
 );
@@ -368,6 +369,7 @@ CREATE TABLE IF NOT EXISTS page_attachments (
   bg_opacity REAL NOT NULL DEFAULT 95,
   locked INTEGER NOT NULL DEFAULT 0,
   z_index INTEGER NOT NULL DEFAULT 1,
+  rotation REAL NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
@@ -528,6 +530,7 @@ const MARIADB_SCHEMA_STATEMENTS = [
     bg_opacity DOUBLE NOT NULL DEFAULT 90,
     locked TINYINT(1) NOT NULL DEFAULT 0,
     z_index INT NOT NULL DEFAULT 1,
+    rotation DOUBLE NOT NULL DEFAULT 0,
     updated_at VARCHAR(64) NOT NULL,
     INDEX idx_blocks_page (page_id),
     CONSTRAINT fk_block_page FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
@@ -614,6 +617,7 @@ const MARIADB_SCHEMA_STATEMENTS = [
     bg_opacity DOUBLE NOT NULL DEFAULT 95,
     locked TINYINT(1) NOT NULL DEFAULT 0,
     z_index INT NOT NULL DEFAULT 1,
+    rotation DOUBLE NOT NULL DEFAULT 0,
     created_by VARCHAR(64) NOT NULL,
     created_at VARCHAR(64) NOT NULL,
     INDEX idx_attachments_page (page_id),
@@ -704,10 +708,12 @@ class SqliteAdapter implements DatabaseAdapter {
     this.ensureColumn('page_blocks', 'bg_opacity', 'REAL NOT NULL DEFAULT 90');
     this.ensureColumn('page_blocks', 'locked', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('page_blocks', 'z_index', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('page_blocks', 'rotation', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('page_attachments', 'bg_color', 'TEXT');
     this.ensureColumn('page_attachments', 'bg_opacity', 'REAL NOT NULL DEFAULT 95');
     this.ensureColumn('page_attachments', 'locked', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('page_attachments', 'z_index', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('page_attachments', 'rotation', 'REAL NOT NULL DEFAULT 0');
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -802,10 +808,12 @@ class MariaDbAdapter implements DatabaseAdapter {
         'ALTER TABLE page_blocks ADD COLUMN bg_opacity DOUBLE NOT NULL DEFAULT 90',
         'ALTER TABLE page_blocks ADD COLUMN locked TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE page_blocks ADD COLUMN z_index INT NOT NULL DEFAULT 1',
+        'ALTER TABLE page_blocks ADD COLUMN rotation DOUBLE NOT NULL DEFAULT 0',
         'ALTER TABLE page_attachments ADD COLUMN bg_color VARCHAR(32) NULL',
         'ALTER TABLE page_attachments ADD COLUMN bg_opacity DOUBLE NOT NULL DEFAULT 95',
         'ALTER TABLE page_attachments ADD COLUMN locked TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE page_attachments ADD COLUMN z_index INT NOT NULL DEFAULT 1',
+        'ALTER TABLE page_attachments ADD COLUMN rotation DOUBLE NOT NULL DEFAULT 0',
       ];
       for (const alter of alterStatements) {
         try {
@@ -1945,6 +1953,17 @@ export async function deletePage(id: string): Promise<void> {
   }
 }
 
+function normalizeRotationValue(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  let d = ((num % 360) + 360) % 360;
+  if (d > 180) d -= 360;
+  let rounded = Math.round(d * 10) / 10;
+  if (rounded <= -180) rounded = 180;
+  if (rounded === 0) rounded = 0;
+  return rounded;
+}
+
 async function listPageBlocksFromDb(pageId: string): Promise<TextBlock[]> {
   const rows = await activeAdapter.queryAll<{
     id: string;
@@ -1958,6 +1977,7 @@ async function listPageBlocksFromDb(pageId: string): Promise<TextBlock[]> {
     bg_opacity?: number | null;
     locked?: number | boolean | null;
     z_index?: number | null;
+    rotation?: number | null;
     updated_at: string;
   }>('SELECT * FROM page_blocks WHERE page_id = ? ORDER BY z_index ASC, y ASC, x ASC', [pageId]);
   return rows.map((r) => ({
@@ -1980,6 +2000,8 @@ async function listPageBlocksFromDb(pageId: string): Promise<TextBlock[]> {
       r.z_index !== undefined && r.z_index !== null && Number.isFinite(Number(r.z_index))
         ? Math.max(1, Math.round(Number(r.z_index)))
         : 1,
+    rotation:
+      r.rotation !== undefined && r.rotation !== null ? normalizeRotationValue(r.rotation) : 0,
     updatedAt: r.updated_at,
   }));
 }
@@ -2031,19 +2053,26 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
         ? 100
         : 90;
   const locked = Boolean(block.locked);
-  const existing = await activeAdapter.queryOne<{ id: string; z_index?: number | null }>(
-    'SELECT id, z_index FROM page_blocks WHERE id = ?',
-    [block.id]
-  );
+  const existing = await activeAdapter.queryOne<{
+    id: string;
+    z_index?: number | null;
+    rotation?: number | null;
+  }>('SELECT id, z_index, rotation FROM page_blocks WHERE id = ?', [block.id]);
   const zIndex =
     typeof block.zIndex === 'number' && Number.isFinite(block.zIndex)
       ? Math.max(1, Math.min(10000, Math.round(block.zIndex)))
       : existing && existing.z_index !== undefined && existing.z_index !== null
         ? Math.max(1, Math.round(Number(existing.z_index)))
         : await getNextPageZIndex(block.pageId);
+  const rotation =
+    typeof block.rotation === 'number' && Number.isFinite(block.rotation)
+      ? normalizeRotationValue(block.rotation)
+      : existing && existing.rotation !== undefined && existing.rotation !== null
+        ? normalizeRotationValue(existing.rotation)
+        : 0;
   if (existing) {
     await activeAdapter.execute(
-      'UPDATE page_blocks SET x = ?, y = ?, width = ?, content = ?, block_type = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, updated_at = ? WHERE id = ? AND page_id = ?',
+      'UPDATE page_blocks SET x = ?, y = ?, width = ?, content = ?, block_type = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ?, updated_at = ? WHERE id = ? AND page_id = ?',
       [
         block.x,
         block.y,
@@ -2054,6 +2083,7 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
         bgOpacity,
         locked ? 1 : 0,
         zIndex,
+        rotation,
         updatedAt,
         block.id,
         block.pageId,
@@ -2061,7 +2091,7 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
     );
   } else {
     await activeAdapter.execute(
-      'INSERT INTO page_blocks (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO page_blocks (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         block.id,
         block.pageId,
@@ -2074,13 +2104,14 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
         bgOpacity,
         locked ? 1 : 0,
         zIndex,
+        rotation,
         updatedAt,
       ]
     );
   }
   await activeAdapter.execute('UPDATE pages SET updated_at = ? WHERE id = ?', [updatedAt, block.pageId]);
   await syncPageBlocksToStorage(block.pageId).catch(() => {});
-  return { ...block, bgColor, bgOpacity, locked, zIndex, updatedAt };
+  return { ...block, bgColor, bgOpacity, locked, zIndex, rotation, updatedAt };
 }
 
 export async function deletePageBlock(pageId: string, blockId: string): Promise<void> {
@@ -2881,6 +2912,7 @@ export interface StoredAttachmentRow {
   bg_opacity?: number | null;
   locked?: number | boolean | null;
   z_index?: number | null;
+  rotation?: number | null;
   created_by: string;
   created_at: string;
 }
@@ -2928,6 +2960,7 @@ export async function createPageAttachment(input: {
   bgOpacity?: number;
   locked?: boolean;
   zIndex?: number;
+  rotation?: number;
   createdBy: string;
 }): Promise<StoredAttachmentRow> {
   const createdAt = nowIso();
@@ -2941,10 +2974,14 @@ export async function createPageAttachment(input: {
     typeof input.zIndex === 'number' && Number.isFinite(input.zIndex)
       ? Math.max(1, Math.min(10000, Math.round(input.zIndex)))
       : await getNextPageZIndex(input.pageId);
+  const rotation =
+    typeof input.rotation === 'number' && Number.isFinite(input.rotation)
+      ? normalizeRotationValue(input.rotation)
+      : 0;
   await activeAdapter.execute(
     `INSERT INTO page_attachments
-     (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.id,
       input.pageId,
@@ -2961,6 +2998,7 @@ export async function createPageAttachment(input: {
       bgOpacity,
       locked ? 1 : 0,
       zIndex,
+      rotation,
       input.createdBy,
       createdAt,
     ]
@@ -2982,6 +3020,7 @@ export async function createPageAttachment(input: {
     bg_opacity: bgOpacity,
     locked: locked ? 1 : 0,
     z_index: zIndex,
+    rotation,
     created_by: input.createdBy,
     created_at: createdAt,
   };
@@ -2999,6 +3038,7 @@ export async function updatePageAttachmentLayout(
     bgOpacity?: number;
     locked?: boolean;
     zIndex?: number;
+    rotation?: number;
   }
 ): Promise<StoredAttachmentRow | undefined> {
   const existing = await activeAdapter.queryOne<StoredAttachmentRow>(
@@ -3024,8 +3064,14 @@ export async function updatePageAttachmentLayout(
       : existing.z_index !== undefined && existing.z_index !== null
         ? Math.max(1, Math.round(Number(existing.z_index)))
         : 1;
+  const nextRotation =
+    patch.rotation !== undefined && Number.isFinite(patch.rotation)
+      ? normalizeRotationValue(patch.rotation)
+      : existing.rotation !== undefined && existing.rotation !== null
+        ? normalizeRotationValue(existing.rotation)
+        : 0;
   await activeAdapter.execute(
-    'UPDATE page_attachments SET x = ?, y = ?, width = ?, height = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ? WHERE id = ? AND page_id = ?',
+    'UPDATE page_attachments SET x = ?, y = ?, width = ?, height = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ? WHERE id = ? AND page_id = ?',
     [
       nextX,
       nextY,
@@ -3035,6 +3081,7 @@ export async function updatePageAttachmentLayout(
       nextBgOpacity,
       nextLocked ? 1 : 0,
       nextZIndex,
+      nextRotation,
       attachmentId,
       pageId,
     ]
@@ -3087,6 +3134,8 @@ export function mapAttachmentRow(
       row.z_index !== undefined && row.z_index !== null && Number.isFinite(Number(row.z_index))
         ? Math.max(1, Math.round(Number(row.z_index)))
         : 1,
+    rotation:
+      row.rotation !== undefined && row.rotation !== null ? normalizeRotationValue(row.rotation) : 0,
     mediaUrl: `/api/attachments/${encodeURIComponent(row.id)}/file${qs}`,
     downloadUrl: `/api/attachments/${encodeURIComponent(row.id)}/file${qs}&download=1`,
     createdBy: row.created_by,
@@ -3568,6 +3617,7 @@ interface SnapshotBlock {
   bgOpacity: number;
   locked: boolean;
   zIndex: number;
+  rotation?: number;
   updatedAt: string;
 }
 
@@ -3597,6 +3647,7 @@ interface SnapshotAttachment {
   bgOpacity: number;
   locked: boolean;
   zIndex: number;
+  rotation?: number;
   createdBy: string;
   createdAt: string;
 }
@@ -3761,6 +3812,7 @@ function normalizePageForFingerprint(pg: SnapshotPage): unknown {
       bgOpacity: b.bgOpacity,
       locked: Boolean(b.locked),
       zIndex: b.zIndex,
+      rotation: normalizeRotationValue(b.rotation ?? 0),
     })),
     strokes: pg.strokes.map((s) => ({
       id: s.id,
@@ -3785,6 +3837,7 @@ function normalizePageForFingerprint(pg: SnapshotPage): unknown {
       bgOpacity: a.bgOpacity,
       locked: Boolean(a.locked),
       zIndex: a.zIndex,
+      rotation: normalizeRotationValue(a.rotation ?? 0),
     })),
   };
 }
@@ -3880,6 +3933,7 @@ async function captureNotebookSnapshotPayload(
           bgOpacity: b.bgOpacity ?? (b.blockType === 'code' ? 100 : 90),
           locked: Boolean(b.locked),
           zIndex: b.zIndex ?? 1,
+          rotation: normalizeRotationValue(b.rotation ?? 0),
           updatedAt: b.updatedAt,
         })),
         strokes: strokes.map((s) => ({
@@ -3907,6 +3961,7 @@ async function captureNotebookSnapshotPayload(
           bgOpacity: a.bg_opacity !== undefined && a.bg_opacity !== null ? Number(a.bg_opacity) : 95,
           locked: Boolean(a.locked),
           zIndex: a.z_index !== undefined && a.z_index !== null ? Math.max(1, Math.round(Number(a.z_index))) : 1,
+          rotation: a.rotation !== undefined && a.rotation !== null ? normalizeRotationValue(a.rotation) : 0,
           createdBy: a.created_by,
           createdAt: a.created_at,
         })),
@@ -4227,8 +4282,8 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
   for (const b of pg.blocks) {
     await activeAdapter.execute(
       `INSERT INTO page_blocks
-         (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         b.id,
         pageId,
@@ -4241,6 +4296,7 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
         Number.isFinite(b.bgOpacity) ? b.bgOpacity : b.blockType === 'code' ? 100 : 90,
         b.locked ? 1 : 0,
         Number.isFinite(b.zIndex) ? Math.max(1, Math.round(b.zIndex)) : 1,
+        normalizeRotationValue(b.rotation ?? 0),
         b.updatedAt || nowIso(),
       ]
     );
@@ -4290,8 +4346,8 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
 
     await activeAdapter.execute(
       `INSERT INTO page_attachments
-         (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         a.id,
         pageId,
@@ -4308,6 +4364,7 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
         Number.isFinite(a.bgOpacity) ? a.bgOpacity : 95,
         a.locked ? 1 : 0,
         Number.isFinite(a.zIndex) ? Math.max(1, Math.round(a.zIndex)) : 1,
+        normalizeRotationValue(a.rotation ?? 0),
         a.createdBy || 'system',
         a.createdAt || nowIso(),
       ]

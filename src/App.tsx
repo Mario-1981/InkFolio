@@ -667,6 +667,37 @@ export default function App() {
     await api.deleteStrokes(activePageId, strokeIds);
   };
 
+  const handleReplaceStrokes = async (
+    deletedIds: string[],
+    addedStrokes: Omit<InkStroke, 'createdBy' | 'createdAt'>[]
+  ) => {
+    if (!activePageId || !user) return;
+    if (deletedIds.length === 0 && addedStrokes.length === 0) return;
+
+    const deleteSet = new Set(deletedIds);
+    const now = new Date().toISOString();
+    const optimisticAdded: InkStroke[] = addedStrokes.map((s) => ({
+      ...s,
+      createdBy: user.id,
+      createdAt: now,
+    }));
+
+    setStrokes((prev) => {
+      const remaining = deleteSet.size > 0 ? prev.filter((s) => !deleteSet.has(s.id)) : prev;
+      if (optimisticAdded.length === 0) return remaining;
+      const existingIds = new Set(remaining.map((s) => s.id));
+      const fresh = optimisticAdded.filter((s) => !existingIds.has(s.id));
+      return [...remaining, ...fresh];
+    });
+
+    if (deletedIds.length > 0) {
+      await api.deleteStrokes(activePageId, deletedIds);
+    }
+    if (addedStrokes.length > 0) {
+      await Promise.all(addedStrokes.map((s) => api.addStroke(activePageId, s)));
+    }
+  };
+
   const handleClearStrokes = async () => {
     if (!activePageId) return;
     setStrokes([]);
@@ -722,6 +753,7 @@ export default function App() {
       bgOpacity?: number;
       locked?: boolean;
       zIndex?: number;
+      rotation?: number;
     }
   ) => {
     if (!activePageId) return;
@@ -1864,6 +1896,7 @@ export default function App() {
             onDeleteBlock={handleDeleteBlock}
             onAddStroke={handleAddStroke}
             onDeleteStrokes={handleDeleteStrokes}
+            onReplaceStrokes={handleReplaceStrokes}
             onClearStrokes={handleClearStrokes}
             onUploadFiles={handleUploadFiles}
             onUpdateAttachment={handleUpdateAttachment}

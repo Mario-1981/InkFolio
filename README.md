@@ -26,7 +26,7 @@
 ### Handschrift, Formen & Auswahl
 - **Stift, Füllfederhalter & Textmarker** (Standard 6 px) mit Farbpalette, eigenen speicherbaren Farben und variabler Strichstärke
 - **23 Paint-inspirierte Formen** in vier Gruppen (*Linien & Pfeile*, *Grundformen*, *Sterne & Symbole*, *Sprechblasen*) – inklusive **Shift-Taste** für 1:1-Proportionen und 45°-Linien
-- **Radiergummi** sowie **Auswahl-Werkzeuge** mit **Freihand-Lasso** und **Rechteck-Auswahl** (Löschen per Schaltfläche oder `Entf`/`Backspace`)
+- **Zwei Radiergummi-Modi:** **Präzisions-Radierer** (radiert wie ein echter Radiergummi nur die berührten Stellen mit einstellbarer Größe) und **Linien-Radierer** (löscht die komplette berührte Linie) sowie **Auswahl-Werkzeuge** mit **Freihand-Lasso** und **Rechteck-Auswahl** (Löschen per Schaltfläche oder `Entf`/`Backspace`)
 - **Nur-Stift-Modus (Handballenerkennung)** für Tablets und Stylus-Eingabe
 - Hochperformante Tesselierung und Trefferprüfung über **Rust/WebAssembly** sowie Rendering über **WebGPU** mit automatischem **Canvas2D**-Fallback
 

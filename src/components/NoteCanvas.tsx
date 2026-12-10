@@ -44,6 +44,8 @@ import {
   Quote,
   Redo2,
   RemoveFormatting,
+  RotateCcw,
+  RotateCw,
   SquareDashed,
   Strikethrough,
   Trash2,
@@ -82,10 +84,12 @@ import {
   toInitialEditorHtml,
 } from '../lib/richText.ts';
 import { htmlToBasicMarkdown, renderSafeMarkdown } from '../lib/markdown.ts';
+import { eraseStrokesWithCapsule } from '../lib/strokeEraser.ts';
 
 export type ActiveCanvasTool =
   | 'select'
   | 'pan'
+  | 'precision_eraser'
   | 'eraser'
   | 'lasso'
   | 'rect_select'
@@ -215,6 +219,38 @@ function ShapeIcon({ shape, className = 'w-4 h-4' }: { shape: ShapeToolType; cla
   );
 }
 
+function StrokeEraserIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="m7 17-3.5-3.5a2 2 0 0 1 0-2.8l7.2-7.2a2 2 0 0 1 2.8 0l4.6 4.6a2 2 0 0 1 0 2.8L12 17Z" />
+      <path d="M2 21h9" strokeDasharray="2.5 2.5" />
+      <path d="m16 16 5 5" />
+      <path d="m21 16-5 5" />
+    </svg>
+  );
+}
+
+interface StrokeHistoryEntry {
+  deletedStrokes: InkStroke[];
+  addedStrokes: InkStroke[];
+}
+
+interface PrecisionEraseSession {
+  originalStrokesById: Map<string, InkStroke>;
+  workingStrokes: InkStroke[];
+  touchedOriginIds: Set<string>;
+  lastWorld: { x: number; y: number };
+}
+
 interface NoteCanvasProps {
   page: NotePage;
   blocks: TextBlock[];
@@ -238,6 +274,10 @@ interface NoteCanvasProps {
   onDeleteBlock: (blockId: string) => void;
   onAddStroke: (stroke: Omit<InkStroke, 'createdBy' | 'createdAt'>) => void;
   onDeleteStrokes: (strokeIds: string[]) => void;
+  onReplaceStrokes?: (
+    deletedIds: string[],
+    addedStrokes: Omit<InkStroke, 'createdBy' | 'createdAt'>[]
+  ) => void;
   onClearStrokes?: () => void;
   onUploadFiles?: (files: File[], worldPos?: { x: number; y: number }) => void;
   onUpdateAttachment?: (
@@ -251,6 +291,7 @@ interface NoteCanvasProps {
       bgOpacity?: number;
       locked?: boolean;
       zIndex?: number;
+      rotation?: number;
     }
   ) => void;
   onDeleteAttachment?: (attId: string) => void;
@@ -426,6 +467,7 @@ export function NoteCanvas({
   onDeleteBlock,
   onAddStroke,
   onDeleteStrokes,
+  onReplaceStrokes,
   onUploadFiles,
   onUpdateAttachment,
   onDeleteAttachment,
@@ -446,15 +488,26 @@ export function NoteCanvas({
   );
   const [penSize, setPenSize] = useState(3);
   const [highlighterSize, setHighlighterSize] = useState(6);
+  const [eraserSize, setEraserSize] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('inkfolio_precision_eraser_size'));
+      if (Number.isFinite(saved) && saved >= 4 && saved <= 64) return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 16;
+  });
+  const [eraserCursorPos, setEraserCursorPos] = useState<{ x: number; y: number } | null>(null);
   const [stylusOnly, setStylusOnly] = useState(false);
   const [camera, setCamera] = useState<CameraTransform>({ panX: 0, panY: 0, zoom: 1 });
   const [titleDraft, setTitleDraft] = useState(page.title);
   const [selectedStrokeIds, setSelectedStrokeIds] = useState<Set<string>>(new Set());
-  const [undoStack, setUndoStack] = useState<string[]>([]);
-  const [redoStack, setRedoStack] = useState<InkStroke[]>([]);
+  const [selectedWindowKey, setSelectedWindowKey] = useState<string | null>(null);
+  const [undoStack, setUndoStack] = useState<StrokeHistoryEntry[]>([]);
+  const [redoStack, setRedoStack] = useState<StrokeHistoryEntry[]>([]);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [activeRibbonMenu, setActiveRibbonMenu] = useState<
-    'selection' | 'shapes' | 'ink' | 'insert' | 'page' | null
+    'eraser' | 'selection' | 'shapes' | 'ink' | 'insert' | 'page' | null
   >(null);
   const [notebookBgAppliedNotice, setNotebookBgAppliedNotice] = useState(false);
   const [gpuBackend, setGpuBackend] = useState<GraphicsBackend>('canvas2d');
@@ -462,6 +515,16 @@ export function NoteCanvas({
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [autoLocateMapBlockId, setAutoLocateMapBlockId] = useState<string | null>(null);
   const ribbonRef = useRef<HTMLDivElement | null>(null);
+
+  const updateEraserSize = useCallback((next: number) => {
+    const clamped = Math.max(4, Math.min(64, Math.round(next)));
+    setEraserSize(clamped);
+    try {
+      window.localStorage.setItem('inkfolio_precision_eraser_size', String(clamped));
+    } catch {
+      // Ignore storage quota restrictions
+    }
+  }, []);
 
   useEffect(() => {
     if (!activeRibbonMenu) return;
@@ -499,13 +562,21 @@ export function NoteCanvas({
         setSelectedStrokeIds(new Set());
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && canEdit) {
         e.preventDefault();
-        onDeleteStrokes(Array.from(selectedStrokeIds));
+        const toDelete = strokes.filter((s) => selectedStrokeIds.has(s.id));
+        if (toDelete.length > 0) {
+          setUndoStack((prev) => [
+            ...prev.slice(-49),
+            { deletedStrokes: toDelete, addedStrokes: [] },
+          ]);
+          setRedoStack([]);
+          onDeleteStrokes(toDelete.map((s) => s.id));
+        }
         setSelectedStrokeIds(new Set());
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canEdit, onDeleteStrokes, selectedStrokeIds]);
+  }, [canEdit, onDeleteStrokes, selectedStrokeIds, strokes]);
 
   // Enforce select/pan when switching to a read-only page
   useEffect(() => {
@@ -513,6 +584,24 @@ export function NoteCanvas({
       setTool('select');
     }
   }, [canEdit, tool]);
+
+  // Hide precision eraser cursor ring and window selection when switching tools
+  useEffect(() => {
+    if (tool !== 'precision_eraser') {
+      setEraserCursorPos(null);
+    }
+    if (tool !== 'select') {
+      setSelectedWindowKey(null);
+    }
+  }, [tool]);
+
+  // Reset undo/redo history and window selection when switching pages
+  useEffect(() => {
+    setUndoStack([]);
+    setRedoStack([]);
+    setSelectedWindowKey(null);
+    precisionEraseSessionRef.current = null;
+  }, [page.id]);
 
   // Keep title synced with remote updates
   useEffect(() => {
@@ -540,6 +629,8 @@ export function NoteCanvas({
   const pinchStartRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
   const panStartRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
   const erasedThisGestureRef = useRef<Set<string>>(new Set());
+  const erasedStrokesThisGestureRef = useRef<InkStroke[]>([]);
+  const precisionEraseSessionRef = useRef<PrecisionEraseSession | null>(null);
   const rafRef = useRef<number | null>(null);
 
   // Initialize WebGPU / Canvas2D renderer
@@ -568,6 +659,9 @@ export function NoteCanvas({
       const container = containerRef.current;
       if (!renderer || !container) return;
       const rect = container.getBoundingClientRect();
+      const visibleStrokes = precisionEraseSessionRef.current
+        ? precisionEraseSessionRef.current.workingStrokes
+        : strokes;
       renderer.render({
         width: rect.width,
         height: rect.height,
@@ -575,7 +669,7 @@ export function NoteCanvas({
         camera,
         paperStyle: page.paperStyle,
         darkMode,
-        strokes,
+        strokes: visibleStrokes,
         activeStroke: activeStrokeRef.current,
         remotePreviews: Object.values(remotePreviews),
         selectedStrokeIds,
@@ -729,6 +823,87 @@ export function NoteCanvas({
     }
   };
 
+  const applyStrokeReplacement = useCallback(
+    (deletedIds: string[], addedStrokes: InkStroke[]) => {
+      const payloads: Omit<InkStroke, 'createdBy' | 'createdAt'>[] = addedStrokes.map((s) => ({
+        id: s.id,
+        pageId: s.pageId,
+        tool: s.tool,
+        color: s.color,
+        size: s.size,
+        opacity: s.opacity,
+        points: s.points,
+      }));
+      if (onReplaceStrokes) {
+        onReplaceStrokes(deletedIds, payloads);
+      } else {
+        if (deletedIds.length > 0) onDeleteStrokes(deletedIds);
+        for (const p of payloads) {
+          onAddStroke(p);
+        }
+      }
+    },
+    [onAddStroke, onDeleteStrokes, onReplaceStrokes]
+  );
+
+  const runPrecisionEraseSegment = useCallback(
+    (ax: number, ay: number, bx: number, by: number): boolean => {
+      const session = precisionEraseSessionRef.current;
+      if (!session) return false;
+      const res = eraseStrokesWithCapsule(
+        session.workingStrokes,
+        ax,
+        ay,
+        bx,
+        by,
+        eraserSize,
+        (pts, strokeTool) => inkWasmEngine.buildStrokePoints(pts, strokeTool),
+        createClientId
+      );
+      if (!res.changed) return false;
+      session.workingStrokes = res.strokes;
+      for (const id of res.touchedStrokeIds) {
+        if (session.originalStrokesById.has(id)) {
+          session.touchedOriginIds.add(id);
+        }
+      }
+      return true;
+    },
+    [eraserSize]
+  );
+
+  const finalizePrecisionEraseSession = useCallback(() => {
+    const session = precisionEraseSessionRef.current;
+    if (!session) return;
+    precisionEraseSessionRef.current = null;
+    if (session.touchedOriginIds.size === 0) {
+      scheduleRender();
+      return;
+    }
+
+    const deletedStrokes: InkStroke[] = [];
+    for (const origId of session.touchedOriginIds) {
+      const orig = session.originalStrokesById.get(origId);
+      if (orig) deletedStrokes.push(orig);
+    }
+    const addedStrokes = session.workingStrokes.filter(
+      (s) => !session.originalStrokesById.has(s.id)
+    );
+
+    if (deletedStrokes.length > 0 || addedStrokes.length > 0) {
+      setUndoStack((prev) => [
+        ...prev.slice(-49),
+        { deletedStrokes, addedStrokes },
+      ]);
+      setRedoStack([]);
+      applyStrokeReplacement(
+        deletedStrokes.map((s) => s.id),
+        addedStrokes
+      );
+    }
+    scheduleRender();
+  }, [applyStrokeReplacement, scheduleRender]);
+
   // Pointer Events for Stylus / Touch / Mouse Handwriting + Two-Finger Pinch/Pan
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -742,6 +917,7 @@ export function NoteCanvas({
       activeStrokeRef.current = null;
       lassoPathRef.current = null;
       rectSelectStartRef.current = null;
+      finalizePrecisionEraseSession();
       onSendStrokePreview(null);
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -764,8 +940,13 @@ export function NoteCanvas({
     const selectEmptyPan = tool === 'select' && e.button === 0;
 
     if (tool === 'pan' || e.button === 1 || touchForcedPan || selectEmptyPan) {
-      if (tool === 'select' && selectedStrokeIds.size > 0) {
-        setSelectedStrokeIds(new Set());
+      if (tool === 'select') {
+        if (selectedStrokeIds.size > 0) {
+          setSelectedStrokeIds(new Set());
+        }
+        if (selectedWindowKey !== null) {
+          setSelectedWindowKey(null);
+        }
       }
       panStartRef.current = {
         startX: e.clientX,
@@ -781,23 +962,46 @@ export function NoteCanvas({
     const world = screenToWorld(e.clientX, e.clientY);
 
     if (tool === 'select') {
-      // Non-primary click on empty canvas only clears any active stroke selection
+      // Non-primary click on empty canvas clears any active stroke or window selection
       if (selectedStrokeIds.size > 0) {
         setSelectedStrokeIds(new Set());
       }
+      if (selectedWindowKey !== null) {
+        setSelectedWindowKey(null);
+      }
+      return;
+    }
+
+    if (tool === 'precision_eraser') {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect) {
+        setEraserCursorPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      }
+      precisionEraseSessionRef.current = {
+        originalStrokesById: new Map(strokes.map((s) => [s.id, s])),
+        workingStrokes: [...strokes],
+        touchedOriginIds: new Set<string>(),
+        lastWorld: { x: world.x, y: world.y },
+      };
+      if (runPrecisionEraseSegment(world.x, world.y, world.x, world.y)) {
+        scheduleRender();
+      }
+      onSendCursor(world.x, world.y, true);
       return;
     }
 
     if (tool === 'eraser') {
       erasedThisGestureRef.current.clear();
-      const hitIds = strokes
-        .filter((s) =>
-          inkWasmEngine.hitTestStroke(s.points, s.tool, world.x, world.y, Math.max(14, s.size * 2))
-        )
-        .map((s) => s.id);
-      if (hitIds.length > 0) {
-        hitIds.forEach((id) => erasedThisGestureRef.current.add(id));
-        onDeleteStrokes(hitIds);
+      erasedStrokesThisGestureRef.current = [];
+      const hitStrokes = strokes.filter((s) =>
+        inkWasmEngine.hitTestStroke(s.points, s.tool, world.x, world.y, Math.max(14, s.size * 2))
+      );
+      if (hitStrokes.length > 0) {
+        hitStrokes.forEach((s) => {
+          erasedThisGestureRef.current.add(s.id);
+          erasedStrokesThisGestureRef.current.push(s);
+        });
+        onDeleteStrokes(hitStrokes.map((s) => s.id));
       }
       return;
     }
@@ -842,6 +1046,13 @@ export function NoteCanvas({
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
+    if (tool === 'precision_eraser' && canEdit) {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect) {
+        setEraserCursorPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      }
+    }
+
     // Pinch zoom & 2-finger pan
     if (activePointersRef.current.size === 2 && pinchStartRef.current) {
       const pts = Array.from(activePointersRef.current.values());
@@ -878,19 +1089,41 @@ export function NoteCanvas({
     }
 
     const world = screenToWorld(e.clientX, e.clientY);
-    onSendCursor(world.x, world.y, Boolean(activeStrokeRef.current));
+    onSendCursor(world.x, world.y, Boolean(activeStrokeRef.current || precisionEraseSessionRef.current));
+
+    if (tool === 'precision_eraser' && precisionEraseSessionRef.current && canEdit) {
+      const session = precisionEraseSessionRef.current;
+      const nativeEvent = e.nativeEvent as PointerEvent;
+      const coalesced =
+        typeof nativeEvent.getCoalescedEvents === 'function'
+          ? nativeEvent.getCoalescedEvents()
+          : [nativeEvent];
+      let anyChanged = false;
+      for (const ce of coalesced) {
+        const ptWorld = screenToWorld(ce.clientX, ce.clientY);
+        if (runPrecisionEraseSegment(session.lastWorld.x, session.lastWorld.y, ptWorld.x, ptWorld.y)) {
+          anyChanged = true;
+        }
+        session.lastWorld = ptWorld;
+      }
+      if (anyChanged) {
+        scheduleRender();
+      }
+      return;
+    }
 
     if (tool === 'eraser' && e.buttons > 0 && canEdit) {
-      const hitIds = strokes
-        .filter(
-          (s) =>
-            !erasedThisGestureRef.current.has(s.id) &&
-            inkWasmEngine.hitTestStroke(s.points, s.tool, world.x, world.y, Math.max(14, s.size * 2))
-        )
-        .map((s) => s.id);
-      if (hitIds.length > 0) {
-        hitIds.forEach((id) => erasedThisGestureRef.current.add(id));
-        onDeleteStrokes(hitIds);
+      const hitStrokes = strokes.filter(
+        (s) =>
+          !erasedThisGestureRef.current.has(s.id) &&
+          inkWasmEngine.hitTestStroke(s.points, s.tool, world.x, world.y, Math.max(14, s.size * 2))
+      );
+      if (hitStrokes.length > 0) {
+        hitStrokes.forEach((s) => {
+          erasedThisGestureRef.current.add(s.id);
+          erasedStrokesThisGestureRef.current.push(s);
+        });
+        onDeleteStrokes(hitStrokes.map((s) => s.id));
       }
       return;
     }
@@ -977,6 +1210,26 @@ export function NoteCanvas({
       pinchStartRef.current = null;
     }
     panStartRef.current = null;
+
+    if (precisionEraseSessionRef.current) {
+      finalizePrecisionEraseSession();
+      if (e.pointerType === 'touch') {
+        setEraserCursorPos(null);
+      }
+      return;
+    }
+
+    if (erasedStrokesThisGestureRef.current.length > 0) {
+      const deletedBatch = [...erasedStrokesThisGestureRef.current];
+      erasedStrokesThisGestureRef.current = [];
+      erasedThisGestureRef.current.clear();
+      setUndoStack((prev) => [
+        ...prev.slice(-49),
+        { deletedStrokes: deletedBatch, addedStrokes: [] },
+      ]);
+      setRedoStack([]);
+      return;
+    }
 
     if (tool === 'lasso' && lassoPathRef.current) {
       const poly = lassoPathRef.current;
@@ -1074,7 +1327,15 @@ export function NoteCanvas({
         opacity: finished.opacity,
         points: simplified,
       };
-      setUndoStack((prev) => [...prev.slice(-49), finished.id]);
+      const savedStroke: InkStroke = {
+        ...payload,
+        createdBy: finished.createdBy,
+        createdAt: finished.createdAt,
+      };
+      setUndoStack((prev) => [
+        ...prev.slice(-49),
+        { deletedStrokes: [], addedStrokes: [savedStroke] },
+      ]);
       setRedoStack([]);
       onAddStroke(payload);
       scheduleRender();
@@ -1110,29 +1371,24 @@ export function NoteCanvas({
 
   const handleUndo = () => {
     if (undoStack.length === 0) return;
-    const lastId = undoStack[undoStack.length - 1];
-    const strokeObj = strokes.find((s) => s.id === lastId);
+    const entry = undoStack[undoStack.length - 1];
     setUndoStack((prev) => prev.slice(0, -1));
-    if (strokeObj) {
-      setRedoStack((prev) => [...prev, strokeObj]);
-      onDeleteStrokes([lastId]);
-    }
+    setRedoStack((prev) => [...prev, entry]);
+    applyStrokeReplacement(
+      entry.addedStrokes.map((s) => s.id),
+      entry.deletedStrokes
+    );
   };
 
   const handleRedo = () => {
     if (redoStack.length === 0) return;
-    const strokeObj = redoStack[redoStack.length - 1];
+    const entry = redoStack[redoStack.length - 1];
     setRedoStack((prev) => prev.slice(0, -1));
-    setUndoStack((prev) => [...prev, strokeObj.id]);
-    onAddStroke({
-      id: strokeObj.id,
-      pageId: strokeObj.pageId,
-      tool: strokeObj.tool,
-      color: strokeObj.color,
-      size: strokeObj.size,
-      opacity: strokeObj.opacity,
-      points: strokeObj.points,
-    });
+    setUndoStack((prev) => [...prev, entry]);
+    applyStrokeReplacement(
+      entry.deletedStrokes.map((s) => s.id),
+      entry.addedStrokes
+    );
   };
 
   const orderedWindows = [
@@ -1198,6 +1454,7 @@ export function NoteCanvas({
             bgOpacity: blk.bgOpacity ?? (blk.blockType === 'code' ? 100 : 90),
             locked: Boolean(blk.locked),
             zIndex: nextZ,
+            rotation: blk.rotation ?? 0,
           });
         }
       } else {
@@ -1235,17 +1492,27 @@ export function NoteCanvas({
       blockType,
       locked: false,
       zIndex: topZ + 1,
+      rotation: 0,
     };
     if (blockType === 'map') {
       setAutoLocateMapBlockId(newBlock.id);
     }
     setTool('select');
+    setSelectedWindowKey(`block:${newBlock.id}`);
     onUpsertBlock(newBlock);
   };
 
   const deleteSelectedStrokes = () => {
     if (selectedStrokeIds.size === 0) return;
-    onDeleteStrokes(Array.from(selectedStrokeIds));
+    const toDelete = strokes.filter((s) => selectedStrokeIds.has(s.id));
+    if (toDelete.length > 0) {
+      setUndoStack((prev) => [
+        ...prev.slice(-49),
+        { deletedStrokes: toDelete, addedStrokes: [] },
+      ]);
+      setRedoStack([]);
+      onDeleteStrokes(toDelete.map((s) => s.id));
+    }
     setSelectedStrokeIds(new Set());
   };
 
@@ -1366,9 +1633,10 @@ export function NoteCanvas({
       {/* Desktop / Tablet Compact Ribbon Toolbar (no horizontal scrolling) */}
       {(() => {
         const activeShape = PAINT_SHAPES_FLAT.find((s) => s.id === tool);
+        const isEraserActive = tool === 'precision_eraser' || tool === 'eraser';
         const isAreaSelectActive = tool === 'lasso' || tool === 'rect_select';
         const quickStrokeSizes = isHighlighterTool ? [6, 10, 14, 18, 24] : [1.5, 3, 5, 8, 12];
-        const toggleMenu = (menu: 'selection' | 'shapes' | 'ink' | 'insert' | 'page') =>
+        const toggleMenu = (menu: 'eraser' | 'selection' | 'shapes' | 'ink' | 'insert' | 'page') =>
           setActiveRibbonMenu((prev) => (prev === menu ? null : menu));
 
         return (
@@ -1376,7 +1644,7 @@ export function NoteCanvas({
             ref={ribbonRef}
             className="hidden md:flex items-center justify-between gap-2 px-3 lg:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#151821] shrink-0 relative z-30"
           >
-            {/* Left Group: Primary Drawing / Selection Tools + Shapes, Color/Size & Insert Dropdowns */}
+            {/* Left Group: Primary Drawing / Selection Tools + Eraser, Shapes, Color/Size & Insert Dropdowns */}
             <div className="flex items-center gap-1 min-w-0">
               {(
                 canEdit
@@ -1386,7 +1654,6 @@ export function NoteCanvas({
                       { id: 'pen', icon: Pen, label: 'Stift' },
                       { id: 'fountain', icon: PenTool, label: 'Füllfederhalter' },
                       { id: 'highlighter', icon: Highlighter, label: 'Textmarker' },
-                      { id: 'eraser', icon: Eraser, label: 'Radiergummi' },
                     ] as const)
                   : ([
                       { id: 'select', icon: MousePointer2, label: 'Auswahl & Medien' },
@@ -1418,6 +1685,136 @@ export function NoteCanvas({
 
               {canEdit && (
                 <>
+                  {/* Eraser Dropdown: Precision Eraser & Whole-Stroke Eraser */}
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => toggleMenu('eraser')}
+                      title={
+                        tool === 'eraser'
+                          ? 'Linien-Radierer (klicken zum Wechseln zu Präzisions-Radierer)'
+                          : 'Radiergummi (Präzisions- & Linien-Radierer)'
+                      }
+                      aria-label="Radiergummi-Auswahl"
+                      aria-expanded={activeRibbonMenu === 'eraser'}
+                      className={`h-9 px-2 rounded-lg flex items-center gap-1 shrink-0 transition-colors cursor-pointer ${
+                        isEraserActive || activeRibbonMenu === 'eraser'
+                          ? 'bg-[#6B21A8] text-white'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {tool === 'eraser' ? (
+                        <StrokeEraserIcon className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <Eraser className="w-4 h-4 shrink-0" />
+                      )}
+                      <ChevronDown className="w-3 h-3 opacity-75 shrink-0" />
+                    </button>
+
+                    {activeRibbonMenu === 'eraser' && (
+                      <div className="absolute top-full left-0 mt-1.5 z-40 w-64 p-1.5 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg space-y-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTool('precision_eraser');
+                            setActiveRibbonMenu(null);
+                          }}
+                          className={`w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                            tool === 'precision_eraser'
+                              ? 'bg-[#6B21A8] text-white'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Eraser className="w-4 h-4 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium leading-tight">
+                              Präzisions-Radierer
+                            </div>
+                            <div
+                              className={`text-[10px] leading-tight mt-0.5 ${
+                                tool === 'precision_eraser'
+                                  ? 'text-purple-100'
+                                  : 'text-slate-400 dark:text-slate-400'
+                              }`}
+                            >
+                              Radiert nur berührte Stellen
+                            </div>
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTool('eraser');
+                            setActiveRibbonMenu(null);
+                          }}
+                          className={`w-full px-2.5 py-2 rounded-lg flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
+                            tool === 'eraser'
+                              ? 'bg-[#6B21A8] text-white'
+                              : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <StrokeEraserIcon className="w-4 h-4 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium leading-tight">
+                              Linien-Radierer
+                            </div>
+                            <div
+                              className={`text-[10px] leading-tight mt-0.5 ${
+                                tool === 'eraser'
+                                  ? 'text-purple-100'
+                                  : 'text-slate-400 dark:text-slate-400'
+                              }`}
+                            >
+                              Löscht die komplette Linie
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="px-2 pt-2 pb-1 mt-1 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
+                            <span>Präzisions-Radius</span>
+                            <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                              {eraserSize} px
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={4}
+                            max={64}
+                            step={2}
+                            aria-label="Präzisions-Radierer Radius"
+                            value={eraserSize}
+                            onChange={(e) => {
+                              updateEraserSize(Number(e.target.value));
+                              if (tool !== 'precision_eraser') setTool('precision_eraser');
+                            }}
+                            className="w-full accent-[#6B21A8] cursor-pointer"
+                          />
+                          <div className="grid grid-cols-5 gap-1">
+                            {[8, 16, 28, 44, 64].map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() => {
+                                  updateEraserSize(sz);
+                                  setTool('precision_eraser');
+                                }}
+                                className={`h-6 rounded-md text-[10px] font-mono tabular-nums transition-colors cursor-pointer ${
+                                  eraserSize === sz
+                                    ? 'bg-[#6B21A8] text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                }`}
+                              >
+                                {sz}px
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Area Selection Dropdown: Freehand Lasso & Rectangular Marquee */}
                   <div className="relative shrink-0">
                     <button
@@ -1549,15 +1946,17 @@ export function NoteCanvas({
                     )}
                   </div>
 
-                  {/* Ink Color & Stroke Width Dropdown */}
+                  {/* Ink Color & Stroke Width (or Precision Eraser Size) Dropdown */}
                   <div className="relative shrink-0">
                     <button
                       type="button"
                       onClick={() => toggleMenu('ink')}
                       title={
-                        isHighlighterTool
-                          ? 'Textmarker-Farbe & Strichstärke'
-                          : 'Stiftfarbe & Strichstärke'
+                        tool === 'precision_eraser'
+                          ? 'Radiergummi-Größe einstellen'
+                          : isHighlighterTool
+                            ? 'Textmarker-Farbe & Strichstärke'
+                            : 'Stiftfarbe & Strichstärke'
                       }
                       aria-expanded={activeRibbonMenu === 'ink'}
                       className={`h-9 px-2.5 rounded-lg border flex items-center gap-2 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
@@ -1566,148 +1965,231 @@ export function NoteCanvas({
                           : 'bg-white dark:bg-[#111318] border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <span
-                        className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
-                        style={{ backgroundColor: activeColor }}
-                      />
-                      <span className="font-mono tabular-nums text-[11px]">{activeStrokeSize}px</span>
+                      {tool === 'precision_eraser' ? (
+                        <>
+                          <span className="w-4 h-4 rounded-full border-2 border-slate-500 dark:border-slate-300 bg-white/60 dark:bg-slate-800/60 shrink-0" />
+                          <span className="font-mono tabular-nums text-[11px]">{eraserSize}px</span>
+                        </>
+                      ) : (
+                        <>
+                          <span
+                            className="w-4 h-4 rounded-full border border-slate-300 dark:border-slate-600 shrink-0"
+                            style={{ backgroundColor: activeColor }}
+                          />
+                          <span className="font-mono tabular-nums text-[11px]">{activeStrokeSize}px</span>
+                        </>
+                      )}
                       <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
                     </button>
 
                     {activeRibbonMenu === 'ink' && (
                       <div className="absolute top-full left-0 mt-1.5 z-40 w-72 p-3.5 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                            {isHighlighterTool ? 'Textmarker-Farbe' : 'Stift- & Formenfarbe'}
-                          </span>
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 uppercase">
-                            {activeColor}
-                          </span>
-                        </div>
+                        {tool === 'precision_eraser' ? (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                Präzisions-Radierer
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                Ø {eraserSize * 2} px
+                              </span>
+                            </div>
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          {activePalette.map((c) => (
-                            <button
-                              key={c.value}
-                              type="button"
-                              title={c.label}
-                              aria-label={c.label}
-                              onClick={() => setActiveColor(c.value)}
-                              className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
-                                normalizedActiveColor === c.value.toLowerCase()
-                                  ? 'scale-115 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-transparent'
-                                  : 'border-slate-300 dark:border-slate-600 hover:scale-105'
-                              }`}
-                              style={{ backgroundColor: c.value }}
-                            />
-                          ))}
+                            <div className="h-14 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 flex items-center justify-center">
+                              <div
+                                className="rounded-full border-2 border-[#6B21A8] dark:border-purple-400 bg-purple-500/10 transition-all"
+                                style={{
+                                  width: `${Math.min(44, Math.max(8, eraserSize * 1.1))}px`,
+                                  height: `${Math.min(44, Math.max(8, eraserSize * 1.1))}px`,
+                                }}
+                              />
+                            </div>
 
-                          {activeCustomColors.map((hex) => (
-                            <button
-                              key={hex}
-                              type="button"
-                              title={`Eigene Farbe ${hex} (Rechtsklick zum Entfernen)`}
-                              aria-label={`Eigene Farbe ${hex}`}
-                              onClick={() => setActiveColor(hex)}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                handleRemoveCustomColor(hex);
-                              }}
-                              className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
-                                normalizedActiveColor === hex.toLowerCase()
-                                  ? 'scale-115 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-transparent'
-                                  : 'border-slate-300 dark:border-slate-600 hover:scale-105'
-                              }`}
-                              style={{ backgroundColor: hex }}
-                            />
-                          ))}
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                                <span>Radierer-Radius</span>
+                                <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                                  {eraserSize} px
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={4}
+                                max={64}
+                                step={2}
+                                aria-label="Radierer-Größe"
+                                value={eraserSize}
+                                onChange={(e) => updateEraserSize(Number(e.target.value))}
+                                className="w-full accent-[#6B21A8] cursor-pointer"
+                              />
+                              <div className="grid grid-cols-5 gap-1">
+                                {[8, 16, 28, 44, 64].map((sz) => (
+                                  <button
+                                    key={sz}
+                                    type="button"
+                                    onClick={() => updateEraserSize(sz)}
+                                    className={`h-7 rounded-md text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                                      eraserSize === sz
+                                        ? 'bg-[#6B21A8] text-white'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                    }`}
+                                  >
+                                    {sz}px
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
 
-                          <label
-                            title={
-                              isHighlighterTool
-                                ? 'Eigene Textmarker-Farbe wählen'
-                                : 'Eigene Stiftfarbe wählen'
-                            }
-                            className={`relative w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${
-                              !isPresetColor && !isSavedCustomColor
-                                ? 'scale-110 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-slate-300 dark:border-slate-600'
-                                : 'border-dashed border-slate-400 dark:border-slate-500 text-slate-600 dark:text-slate-300 hover:border-[#6B21A8] hover:text-[#6B21A8] dark:hover:text-purple-400'
-                            }`}
-                            style={
-                              !isPresetColor && !isSavedCustomColor
-                                ? { backgroundColor: activeColor }
-                                : undefined
-                            }
-                          >
-                            <input
-                              type="color"
-                              aria-label={
-                                isHighlighterTool
-                                  ? 'Eigene Textmarker-Farbe'
-                                  : 'Eigene Stiftfarbe'
-                              }
-                              value={HEX_COLOR_RE.test(activeColor) ? activeColor : '#6B21A8'}
-                              onChange={(e) => setActiveColor(e.target.value.toUpperCase())}
-                              className="sr-only"
-                            />
-                            {(isPresetColor || isSavedCustomColor) && (
-                              <Palette className="w-3.5 h-3.5" />
-                            )}
-                          </label>
-
-                          {!isPresetColor && !isSavedCustomColor && (
-                            <button
-                              type="button"
-                              onClick={handleSaveCurrentCustomColor}
-                              title={`Farbe ${activeColor.toUpperCase()} zur Palette hinzufügen`}
-                              className="h-6 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:text-[#6B21A8] hover:border-[#6B21A8] flex items-center gap-1 cursor-pointer"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Speichern</span>
-                            </button>
-                          )}
-                        </div>
-
-                        {activeCustomColors.length > 0 && (
-                          <p className="text-[11px] text-slate-400">
-                            Rechtsklick auf eine eigene Farbe entfernt sie wieder.
-                          </p>
-                        )}
-
-                        <div className="space-y-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
-                          <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
-                            <span>Strichstärke</span>
-                            <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
-                              {activeStrokeSize} px
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={1}
-                            max={isHighlighterTool ? 24 : 12}
-                            step={0.5}
-                            aria-label="Strichstärke"
-                            value={activeStrokeSize}
-                            onChange={(e) => setActiveStrokeSize(Number(e.target.value))}
-                            className="w-full accent-[#6B21A8] cursor-pointer"
-                          />
-                          <div className="grid grid-cols-5 gap-1">
-                            {quickStrokeSizes.map((sz) => (
+                            <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800">
                               <button
-                                key={sz}
                                 type="button"
-                                onClick={() => setActiveStrokeSize(sz)}
-                                className={`h-7 rounded-md text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
-                                  activeStrokeSize === sz
-                                    ? 'bg-[#6B21A8] text-white'
-                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
-                                }`}
+                                onClick={() => {
+                                  setTool('eraser');
+                                  setActiveRibbonMenu(null);
+                                }}
+                                className="w-full h-8 px-2.5 rounded-lg flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                               >
-                                {sz}px
+                                <StrokeEraserIcon className="w-4 h-4 text-[#6B21A8] dark:text-purple-400 shrink-0" />
+                                <span>Zum Linien-Radierer wechseln</span>
                               </button>
-                            ))}
-                          </div>
-                        </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                                {isHighlighterTool ? 'Textmarker-Farbe' : 'Stift- & Formenfarbe'}
+                              </span>
+                              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 uppercase">
+                                {activeColor}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              {activePalette.map((c) => (
+                                <button
+                                  key={c.value}
+                                  type="button"
+                                  title={c.label}
+                                  aria-label={c.label}
+                                  onClick={() => setActiveColor(c.value)}
+                                  className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
+                                    normalizedActiveColor === c.value.toLowerCase()
+                                      ? 'scale-115 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-transparent'
+                                      : 'border-slate-300 dark:border-slate-600 hover:scale-105'
+                                  }`}
+                                  style={{ backgroundColor: c.value }}
+                                />
+                              ))}
+
+                              {activeCustomColors.map((hex) => (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  title={`Eigene Farbe ${hex} (Rechtsklick zum Entfernen)`}
+                                  aria-label={`Eigene Farbe ${hex}`}
+                                  onClick={() => setActiveColor(hex)}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    handleRemoveCustomColor(hex);
+                                  }}
+                                  className={`w-6 h-6 rounded-full border transition-transform cursor-pointer ${
+                                    normalizedActiveColor === hex.toLowerCase()
+                                      ? 'scale-115 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-transparent'
+                                      : 'border-slate-300 dark:border-slate-600 hover:scale-105'
+                                  }`}
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+
+                              <label
+                                title={
+                                  isHighlighterTool
+                                    ? 'Eigene Textmarker-Farbe wählen'
+                                    : 'Eigene Stiftfarbe wählen'
+                                }
+                                className={`relative w-6 h-6 rounded-full border flex items-center justify-center transition-transform cursor-pointer ${
+                                  !isPresetColor && !isSavedCustomColor
+                                    ? 'scale-110 ring-2 ring-[#6B21A8] ring-offset-2 dark:ring-offset-[#161922] border-slate-300 dark:border-slate-600'
+                                    : 'border-dashed border-slate-400 dark:border-slate-500 text-slate-600 dark:text-slate-300 hover:border-[#6B21A8] hover:text-[#6B21A8] dark:hover:text-purple-400'
+                                }`}
+                                style={
+                                  !isPresetColor && !isSavedCustomColor
+                                    ? { backgroundColor: activeColor }
+                                    : undefined
+                                }
+                              >
+                                <input
+                                  type="color"
+                                  aria-label={
+                                    isHighlighterTool
+                                      ? 'Eigene Textmarker-Farbe'
+                                      : 'Eigene Stiftfarbe'
+                                  }
+                                  value={HEX_COLOR_RE.test(activeColor) ? activeColor : '#6B21A8'}
+                                  onChange={(e) => setActiveColor(e.target.value.toUpperCase())}
+                                  className="sr-only"
+                                />
+                                {(isPresetColor || isSavedCustomColor) && (
+                                  <Palette className="w-3.5 h-3.5" />
+                                )}
+                              </label>
+
+                              {!isPresetColor && !isSavedCustomColor && (
+                                <button
+                                  type="button"
+                                  onClick={handleSaveCurrentCustomColor}
+                                  title={`Farbe ${activeColor.toUpperCase()} zur Palette hinzufügen`}
+                                  className="h-6 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-200 hover:text-[#6B21A8] hover:border-[#6B21A8] flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Speichern</span>
+                                </button>
+                              )}
+                            </div>
+
+                            {activeCustomColors.length > 0 && (
+                              <p className="text-[11px] text-slate-400">
+                                Rechtsklick auf eine eigene Farbe entfernt sie wieder.
+                              </p>
+                            )}
+
+                            <div className="space-y-2 pt-2.5 border-t border-slate-100 dark:border-slate-800">
+                              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+                                <span>Strichstärke</span>
+                                <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                                  {activeStrokeSize} px
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={1}
+                                max={isHighlighterTool ? 24 : 12}
+                                step={0.5}
+                                aria-label="Strichstärke"
+                                value={activeStrokeSize}
+                                onChange={(e) => setActiveStrokeSize(Number(e.target.value))}
+                                className="w-full accent-[#6B21A8] cursor-pointer"
+                              />
+                              <div className="grid grid-cols-5 gap-1">
+                                {quickStrokeSizes.map((sz) => (
+                                  <button
+                                    key={sz}
+                                    type="button"
+                                    onClick={() => setActiveStrokeSize(sz)}
+                                    className={`h-7 rounded-md text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                                      activeStrokeSize === sz
+                                        ? 'bg-[#6B21A8] text-white'
+                                        : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                    }`}
+                                  >
+                                    {sz}px
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </>
+                        )}
                       </div>
                     )}
                   </div>
@@ -2207,31 +2689,39 @@ export function NoteCanvas({
         >
           {attachments.map((att) => {
             const layer = getWindowLayerInfo('attachment', att.id);
+            const winKey = `attachment:${att.id}`;
             return (
               <DraggableAttachmentCard
                 key={att.id}
                 attachment={att}
                 zoom={camera.zoom}
                 interactive={tool === 'select'}
+                selected={tool === 'select' && selectedWindowKey === winKey}
                 canEdit={canEdit}
                 darkMode={darkMode}
                 layerRank={layer.rank}
                 layerTotal={layer.total}
+                onSelect={() => setSelectedWindowKey(winKey)}
                 onReorder={(action) => handleReorderWindow('attachment', att.id, action)}
                 onUpdateLayout={(layout) => onUpdateAttachment?.(att.id, layout)}
-                onDelete={() => onDeleteAttachment?.(att.id)}
+                onDelete={() => {
+                  setSelectedWindowKey((prev) => (prev === winKey ? null : prev));
+                  onDeleteAttachment?.(att.id);
+                }}
               />
             );
           })}
 
           {blocks.map((block) => {
             const layer = getWindowLayerInfo('block', block.id);
+            const winKey = `block:${block.id}`;
             return (
               <DraggableTextBlock
                 key={block.id}
                 block={block}
                 zoom={camera.zoom}
                 interactive={tool === 'select'}
+                selected={tool === 'select' && selectedWindowKey === winKey}
                 canEdit={canEdit}
                 darkMode={darkMode}
                 layerRank={layer.rank}
@@ -2240,9 +2730,13 @@ export function NoteCanvas({
                 onAutoLocateMapHandled={() =>
                   setAutoLocateMapBlockId((prev) => (prev === block.id ? null : prev))
                 }
+                onSelect={() => setSelectedWindowKey(winKey)}
                 onReorder={(action) => handleReorderWindow('block', block.id, action)}
                 onChange={onUpsertBlock}
-                onDelete={() => onDeleteBlock(block.id)}
+                onDelete={() => {
+                  setSelectedWindowKey((prev) => (prev === winKey ? null : prev));
+                  onDeleteBlock(block.id);
+                }}
               />
             );
           })}
@@ -2280,15 +2774,35 @@ export function NoteCanvas({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          onPointerLeave={() => onSendCursor(null, null, false)}
+          onPointerLeave={() => {
+            setEraserCursorPos(null);
+            onSendCursor(null, null, false);
+          }}
           className={`absolute inset-0 w-full h-full ink-surface ${
             tool === 'select'
               ? 'pointer-events-auto cursor-grab active:cursor-grabbing z-[5]'
               : tool === 'pan'
                 ? 'pointer-events-auto cursor-grab active:cursor-grabbing z-20'
-                : 'pointer-events-auto cursor-crosshair z-20'
+                : tool === 'precision_eraser' && eraserCursorPos
+                  ? 'pointer-events-auto cursor-none z-20'
+                  : 'pointer-events-auto cursor-crosshair z-20'
           }`}
         />
+
+        {/* Circular Brush Cursor Overlay for Precision Eraser (works in both WebGPU and Canvas2D) */}
+        {tool === 'precision_eraser' && canEdit && eraserCursorPos && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute z-30 rounded-full border-2 border-slate-900/80 dark:border-white/85 ring-1 ring-white/90 dark:ring-slate-900/90 bg-purple-500/10"
+            style={{
+              width: `${Math.max(8, eraserSize * 2 * camera.zoom)}px`,
+              height: `${Math.max(8, eraserSize * 2 * camera.zoom)}px`,
+              left: `${eraserCursorPos.x}px`,
+              top: `${eraserCursorPos.y}px`,
+              transform: 'translate(-50%, -50%)',
+            }}
+          />
+        )}
       </div>
 
       {/* Mobile Compact Thumb-Zone Bottom Bar (<= 56px, keeps total sticky chrome well below 15% of viewport) */}
@@ -2300,12 +2814,15 @@ export function NoteCanvas({
                 { id: 'select', icon: MousePointer2, label: 'Text' },
                 { id: 'pen', icon: Pen, label: 'Stift' },
                 { id: 'highlighter', icon: Highlighter, label: 'Marker' },
-                { id: 'eraser', icon: Eraser, label: 'Radierer' },
+                { id: 'precision_eraser', icon: Eraser, label: 'Radierer' },
                 { id: 'pan', icon: Hand, label: 'Hand' },
               ] as const
             ).map((item) => {
               const Icon = item.icon;
-              const active = tool === item.id;
+              const active =
+                item.id === 'precision_eraser'
+                  ? tool === 'precision_eraser' || tool === 'eraser'
+                  : tool === item.id;
               return (
                 <button
                   key={item.id}
@@ -2509,6 +3026,57 @@ export function NoteCanvas({
                   onChange={(e) => setActiveStrokeSize(Number(e.target.value))}
                   className="w-full accent-[#6B21A8]"
                 />
+              </div>
+
+              <div className="space-y-2.5">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Radiergummi-Modus &amp; Größe
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTool('precision_eraser');
+                      setMobileSheetOpen(false);
+                    }}
+                    className={`h-11 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                      tool === 'precision_eraser'
+                        ? 'bg-[#6B21A8] border-[#6B21A8] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <Eraser className="w-4 h-4 shrink-0" /> Präzisions-Radierer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTool('eraser');
+                      setMobileSheetOpen(false);
+                    }}
+                    className={`h-11 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                      tool === 'eraser'
+                        ? 'bg-[#6B21A8] border-[#6B21A8] text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <StrokeEraserIcon className="w-4 h-4 shrink-0" /> Linien-Radierer
+                  </button>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 mb-1.5">
+                    <span>Präzisions-Radierer Radius</span>
+                    <span className="font-mono tabular-nums">{eraserSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={4}
+                    max={64}
+                    step={2}
+                    value={eraserSize}
+                    onChange={(e) => updateEraserSize(Number(e.target.value))}
+                    className="w-full accent-[#6B21A8]"
+                  />
+                </div>
               </div>
 
               <div>
@@ -2840,7 +3408,7 @@ function WindowAppearancePopover({
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="absolute top-8 right-1 z-50 w-64 p-3 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg text-slate-800 dark:text-slate-100 space-y-3"
+      className="absolute top-1 right-1 z-50 w-64 p-3 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg text-slate-800 dark:text-slate-100 space-y-3"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-semibold">Fenster-Hintergrund</span>
@@ -2980,7 +3548,7 @@ function WindowLayerPopover({
     <div
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="absolute top-8 right-1 z-40 w-56 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg p-2.5 space-y-1.5 text-slate-800 dark:text-slate-100"
+      className="absolute top-1 right-1 z-50 w-56 rounded-xl bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-700 shadow-lg p-2.5 space-y-1.5 text-slate-800 dark:text-slate-100"
     >
       <div className="flex items-center justify-between gap-2 pb-1 border-b border-slate-100 dark:border-slate-800">
         <div className="flex items-center gap-1.5 text-xs">
@@ -3042,6 +3610,108 @@ function WindowLayerPopover({
   );
 }
 
+function normalizeRotationDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  let d = ((deg % 360) + 360) % 360;
+  if (d > 180) d -= 360;
+  let rounded = Math.round(d * 10) / 10;
+  if (rounded <= -180) rounded = 180;
+  if (rounded === 0) rounded = 0;
+  return rounded;
+}
+
+function snapInteractiveRotation(rawDeg: number, shiftKey: boolean, altKey: boolean): number {
+  if (shiftKey) {
+    return normalizeRotationDeg(Math.round(rawDeg / 15) * 15);
+  }
+  const rounded = normalizeRotationDeg(Math.round(rawDeg));
+  if (!altKey) {
+    for (const target of [0, 90, -90, 180, -180]) {
+      if (Math.abs(rounded - target) <= 3) {
+        return target === -180 ? 180 : target;
+      }
+    }
+  }
+  return rounded;
+}
+
+function formatRotationDeg(deg: number): string {
+  const n = normalizeRotationDeg(deg);
+  return `${Number.isInteger(n) ? n : n.toFixed(1)}°`;
+}
+
+function FloatingRotateHandle({
+  visible,
+  rotation,
+  isRotating,
+  attachedInsideChromeBelow = false,
+  onRotateStart,
+  onReset,
+}: {
+  visible: boolean;
+  rotation: number;
+  isRotating: boolean;
+  attachedInsideChromeBelow?: boolean;
+  onRotateStart: (e: React.PointerEvent<HTMLButtonElement>) => void;
+  onReset: () => void;
+}) {
+  const handleBody = (
+    <div className="relative flex flex-col items-center">
+      <span
+        className={`w-px h-2 transition-colors ${
+          isRotating
+            ? 'bg-[#6B21A8] dark:bg-purple-400'
+            : 'bg-slate-400/75 dark:bg-slate-500/80'
+        }`}
+      />
+      <button
+        type="button"
+        onPointerDown={onRotateStart}
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onReset();
+        }}
+        title="Frei drehen (Ziehen · Shift = 15°-Schritte · Doppelklick = 0°)"
+        aria-label="Feld frei drehen"
+        className={`w-7 h-7 rounded-full bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border shadow-md flex items-center justify-center touch-none transition-colors ${
+          isRotating
+            ? 'cursor-grabbing border-[#6B21A8] dark:border-purple-400 text-[#6B21A8] dark:text-purple-300 ring-2 ring-purple-500/25'
+            : 'cursor-grab border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-200 hover:border-[#6B21A8] dark:hover:border-purple-400 hover:text-[#6B21A8] dark:hover:text-purple-300'
+        }`}
+      >
+        <RotateCw className="w-3.5 h-3.5" />
+      </button>
+      {isRotating && (
+        <span
+          className="absolute left-full ml-2 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md bg-slate-900/92 dark:bg-white/95 text-white dark:text-slate-900 text-[11px] font-mono tabular-nums shadow-sm whitespace-nowrap pointer-events-none"
+          style={{ transform: `rotate(${-rotation}deg)` }}
+        >
+          {formatRotationDeg(rotation)}
+        </span>
+      )}
+    </div>
+  );
+
+  if (attachedInsideChromeBelow) {
+    return (
+      <div className="flex justify-center pt-0.5" onPointerDown={(e) => e.stopPropagation()}>
+        {handleBody}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`absolute top-full left-1/2 -translate-x-1/2 pt-1 z-30 flex flex-col items-center transition-opacity duration-150 ${
+        visible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+      }`}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {handleBody}
+    </div>
+  );
+}
+
 // =========================================================
 // DRAGGABLE TEXT / MARKDOWN / CHECKLIST / CODE CONTAINER
 // =========================================================
@@ -3050,12 +3720,14 @@ interface DraggableTextBlockProps {
   block: TextBlock;
   zoom: number;
   interactive: boolean;
+  selected: boolean;
   canEdit: boolean;
   darkMode: boolean;
   layerRank: number;
   layerTotal: number;
   autoLocateMap?: boolean;
   onAutoLocateMapHandled?: () => void;
+  onSelect: () => void;
   onReorder: (action: WindowLayerAction) => void;
   onChange: (block: Omit<TextBlock, 'updatedAt'>) => void;
   onDelete: () => void;
@@ -3065,12 +3737,14 @@ function DraggableTextBlock({
   block,
   zoom,
   interactive,
+  selected,
   canEdit,
   darkMode,
   layerRank,
   layerTotal,
   autoLocateMap,
   onAutoLocateMapHandled,
+  onSelect,
   onReorder,
   onChange,
   onDelete,
@@ -3078,6 +3752,7 @@ function DraggableTextBlock({
   const defaultOpacity = block.blockType === 'code' ? 100 : 90;
   const [content, setContent] = useState(block.content);
   const [pos, setPos] = useState({ x: block.x, y: block.y, width: block.width });
+  const [rotation, setRotation] = useState<number>(() => normalizeRotationDeg(block.rotation ?? 0));
   const [appearance, setAppearance] = useState<{ bgColor: string | null; bgOpacity: number }>({
     bgColor: block.bgColor ?? null,
     bgOpacity: block.bgOpacity ?? defaultOpacity,
@@ -3085,8 +3760,11 @@ function DraggableTextBlock({
   const [locked, setLocked] = useState(Boolean(block.locked));
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
   const [isFocused, setIsFocused] = useState(false);
   const [isDraggingOrResizing, setIsDraggingOrResizing] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
+  const [mapControlsActive, setMapControlsActive] = useState(false);
   const [mdMode, setMdMode] = useState<'edit' | 'preview'>(() =>
     block.blockType === 'markdown' && block.content.trim().length > 0 ? 'preview' : 'edit'
   );
@@ -3107,6 +3785,17 @@ function DraggableTextBlock({
   const mdPreviewRef = useRef<HTMLDivElement | null>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!interactive) {
+      isFocusedRef.current = false;
+      setIsHovered(false);
+      setIsFocused(false);
+      setAppearanceOpen(false);
+      setLayerOpen(false);
+      setMapControlsActive(false);
+    }
+  }, [interactive]);
 
   useEffect(() => {
     if (!isFocused && !appearanceOpen && !layerOpen) return;
@@ -3133,6 +3822,7 @@ function DraggableTextBlock({
       }
     }
     setPos({ x: block.x, y: block.y, width: block.width });
+    setRotation(normalizeRotationDeg(block.rotation ?? 0));
     setAppearance({
       bgColor: block.bgColor ?? null,
       bgOpacity: block.bgOpacity ?? (block.blockType === 'code' ? 100 : 90),
@@ -3144,6 +3834,7 @@ function DraggableTextBlock({
     block.x,
     block.y,
     block.width,
+    block.rotation,
     block.bgColor,
     block.bgOpacity,
     block.locked,
@@ -3168,7 +3859,8 @@ function DraggableTextBlock({
     nextContent: string,
     nextPos = pos,
     nextAppearance = appearance,
-    nextLocked = locked
+    nextLocked = locked,
+    nextRotation = rotation
   ) => {
     if (!canEdit) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -3185,6 +3877,7 @@ function DraggableTextBlock({
         bgOpacity: nextAppearance.bgOpacity,
         locked: nextLocked,
         zIndex: block.zIndex ?? 1,
+        rotation: nextRotation,
       });
     }, 280);
   };
@@ -3198,7 +3891,7 @@ function DraggableTextBlock({
       scheduleSave(clean, nextPos);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canEdit, pos, appearance, locked, block.zIndex]
+    [canEdit, pos, appearance, locked, rotation, block.zIndex]
   );
 
   const captureSelection = useCallback(() => {
@@ -3377,6 +4070,7 @@ function DraggableTextBlock({
         bgOpacity: appearance.bgOpacity,
         locked,
         zIndex: block.zIndex ?? 1,
+        rotation,
       });
     };
     window.addEventListener('pointermove', onMove);
@@ -3387,23 +4081,32 @@ function DraggableTextBlock({
     if (!canEdit || locked) return;
     e.stopPropagation();
     const startX = e.clientX;
+    const startY = e.clientY;
     const origWidth = pos.width;
+    const rad = (rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
     setIsDraggingOrResizing(true);
+
+    const calcWidth = (clientX: number, clientY: number) => {
+      const worldDx = (clientX - startX) / zoom;
+      const worldDy = (clientY - startY) / zoom;
+      const localDx = worldDx * cos + worldDy * sin;
+      return Math.max(260, Math.min(960, origWidth + localDx));
+    };
 
     const onMove = (me: PointerEvent) => {
       setPos((p) => ({
         ...p,
-        width: Math.max(260, Math.min(960, origWidth + (me.clientX - startX) / zoom)),
+        width: calcWidth(me.clientX, me.clientY),
       }));
     };
     const onUp = (me: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       setIsDraggingOrResizing(false);
-      const finalWidth = Math.max(
-        260,
-        Math.min(960, Math.round(origWidth + (me.clientX - startX) / zoom))
-      );
+      const finalWidth = Math.round(calcWidth(me.clientX, me.clientY));
       const finalPos = { ...pos, width: finalWidth };
       setPos(finalPos);
       const currentContent =
@@ -3424,10 +4127,76 @@ function DraggableTextBlock({
         bgOpacity: appearance.bgOpacity,
         locked,
         zIndex: block.zIndex ?? 1,
+        rotation,
       });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const commitRotationValue = (nextRotation: number) => {
+    const cleanRotation = normalizeRotationDeg(nextRotation);
+    setRotation(cleanRotation);
+    const currentContent =
+      block.blockType === 'note' && editorRef.current
+        ? isRichHtmlEmpty(editorRef.current.innerHTML)
+          ? ''
+          : sanitizeRichTextHtml(editorRef.current.innerHTML)
+        : content;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    onChange({
+      id: block.id,
+      pageId: block.pageId,
+      x: Math.round(pos.x),
+      y: Math.round(pos.y),
+      width: Math.round(pos.width),
+      content: currentContent,
+      blockType: block.blockType,
+      bgColor: appearance.bgColor,
+      bgOpacity: appearance.bgOpacity,
+      locked,
+      zIndex: block.zIndex ?? 1,
+      rotation: cleanRotation,
+    });
+  };
+
+  const handleRotateStart = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!canEdit || locked || !blockRootRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect();
+    const rect = blockRootRef.current.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const startAngle = Math.atan2(e.clientY - cy, e.clientX - cx) * (180 / Math.PI);
+    const origRotation = rotation;
+    let latestRotation = origRotation;
+    setIsDraggingOrResizing(true);
+    setIsRotating(true);
+
+    const onMove = (me: PointerEvent) => {
+      const currentAngle = Math.atan2(me.clientY - cy, me.clientX - cx) * (180 / Math.PI);
+      latestRotation = snapInteractiveRotation(
+        origRotation + (currentAngle - startAngle),
+        me.shiftKey,
+        me.altKey
+      );
+      setRotation(latestRotation);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setIsDraggingOrResizing(false);
+      setIsRotating(false);
+      if (latestRotation !== origRotation) {
+        commitRotationValue(latestRotation);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const toggleChecklistLine = (lineIdx: number) => {
@@ -3455,6 +4224,7 @@ function DraggableTextBlock({
       bgOpacity: appearance.bgOpacity,
       locked,
       zIndex: block.zIndex ?? 1,
+      rotation,
     });
   };
 
@@ -3482,6 +4252,7 @@ function DraggableTextBlock({
       bgOpacity: appearance.bgOpacity,
       locked,
       zIndex: block.zIndex ?? 1,
+      rotation,
     });
   };
 
@@ -3520,6 +4291,7 @@ function DraggableTextBlock({
       bgOpacity: appearance.bgOpacity,
       locked,
       zIndex: block.zIndex ?? 1,
+      rotation,
     });
   };
 
@@ -3541,6 +4313,7 @@ function DraggableTextBlock({
       bgOpacity: appearance.bgOpacity,
       locked,
       zIndex: block.zIndex ?? 1,
+      rotation,
     });
   };
 
@@ -3569,9 +4342,10 @@ function DraggableTextBlock({
         bgOpacity: next.bgOpacity,
         locked,
         zIndex: block.zIndex ?? 1,
+        rotation,
       });
     } else {
-      scheduleSave(currentContent, pos, next, locked);
+      scheduleSave(currentContent, pos, next, locked, rotation);
     }
   };
 
@@ -3598,6 +4372,7 @@ function DraggableTextBlock({
       bgOpacity: appearance.bgOpacity,
       locked: nextLocked,
       zIndex: block.zIndex ?? 1,
+      rotation,
     });
   };
 
@@ -3605,37 +4380,82 @@ function DraggableTextBlock({
   const defaultBaseHex =
     block.blockType === 'code' ? '#0F172A' : darkMode ? '#161922' : '#FFFFFF';
   const effectiveHex = appearance.bgColor || defaultBaseHex;
-  const surfaceBg = hexToRgba(effectiveHex, appearance.bgOpacity);
+  const hasExplicitBg =
+    Boolean(appearance.bgColor) ||
+    block.blockType === 'code' ||
+    appearance.bgOpacity !== defaultOpacity;
+  const surfaceBg = hasExplicitBg ? hexToRgba(effectiveHex, appearance.bgOpacity) : 'transparent';
   const hasOpaqueCustomBg = Boolean(appearance.bgColor) && appearance.bgOpacity >= 40;
-  const surfaceContrastClass = hasOpaqueCustomBg
+  const textToneClass = hasOpaqueCustomBg
     ? isDarkHex(appearance.bgColor!)
-      ? 'text-slate-100 border-white/15'
-      : 'text-slate-900 border-black/10'
+      ? 'text-slate-100'
+      : 'text-slate-900'
     : block.blockType === 'code'
-      ? 'text-slate-100 border-slate-700'
-      : block.blockType === 'map'
-        ? 'text-slate-800 dark:text-slate-100 border-slate-200/80 dark:border-slate-700/80 shadow-xs'
-        : appearance.bgOpacity === 0
-          ? 'text-slate-800 dark:text-slate-100 border-transparent'
-          : 'text-slate-800 dark:text-slate-100 border-transparent';
+      ? 'text-slate-100'
+      : 'text-slate-800 dark:text-slate-100';
+
+  const isActive =
+    interactive &&
+    (selected ||
+      isFocused ||
+      appearanceOpen ||
+      layerOpen ||
+      isDraggingOrResizing ||
+      isRotating ||
+      mapControlsActive);
+  const showChrome = interactive && (isHovered || isActive);
+  const showFormattingBar =
+    interactive &&
+    canEdit &&
+    (selected || isFocused) &&
+    (block.blockType === 'note' || (block.blockType === 'markdown' && mdMode === 'edit'));
+  const chromeBelow = pos.y < (showFormattingBar ? 92 : 44);
+  const frameClass = !showChrome
+    ? 'border-transparent shadow-none'
+    : isActive
+      ? 'border-[#6B21A8]/60 dark:border-purple-400/70 shadow-sm'
+      : 'border-slate-300/90 dark:border-slate-600/90';
+  const computedZ =
+    appearanceOpen || layerOpen
+      ? 9999
+      : isActive
+        ? 5000 + (block.zIndex ?? 1)
+        : isHovered && interactive
+          ? 4000 + (block.zIndex ?? 1)
+          : (block.zIndex ?? 1);
 
   return (
     <div
       ref={blockRootRef}
-      className={`absolute group rounded-xl transition-shadow border hover:border-slate-300 dark:hover:border-slate-700 focus-within:border-[#6B21A8]/50 ${
+      className={`absolute group rounded-xl transition-colors border ${
         interactive ? 'pointer-events-auto' : 'pointer-events-none'
-      } ${surfaceContrastClass}`}
+      } ${textToneClass} ${frameClass}`}
       style={{
         left: `${pos.x}px`,
         top: `${pos.y}px`,
         width: `${pos.width}px`,
         backgroundColor: surfaceBg,
-        zIndex: appearanceOpen || layerOpen ? 9999 : (block.zIndex ?? 1),
+        zIndex: computedZ,
+        transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+        transformOrigin: 'center center',
+      }}
+      onPointerEnter={() => {
+        if (interactive) setIsHovered(true);
+      }}
+      onPointerLeave={() => {
+        setIsHovered(false);
+      }}
+      onPointerDown={(e) => {
+        if (!interactive) return;
+        e.stopPropagation();
+        onSelect();
       }}
       onClick={(e) => e.stopPropagation()}
       onFocusCapture={() => {
+        if (!interactive) return;
         isFocusedRef.current = true;
         setIsFocused(true);
+        onSelect();
       }}
       onBlurCapture={(e) => {
         const target = e.target as HTMLElement | null;
@@ -3651,145 +4471,361 @@ function DraggableTextBlock({
         }
       }}
     >
-      {/* Top Drag Bar (visible on hover, focus, or when a popover is open) */}
+      {/* Floating Drag & Formatting Chrome (zero layout shift; shown only on hover or selection in select mode) */}
       {interactive && canEdit && (
         <div
-          onPointerDown={locked ? undefined : handleDragStart}
-          className={`h-7 px-2 flex items-center justify-between gap-2 transition-opacity border-b border-slate-200/70 dark:border-slate-700/70 ${
-            locked ? 'cursor-default' : 'cursor-move'
-          } ${
-            isFocused ||
-            appearanceOpen ||
-            layerOpen ||
-            block.blockType === 'markdown' ||
-            block.blockType === 'map'
-              ? 'opacity-100'
-              : 'opacity-0 group-hover:opacity-100'
-          }`}
+          className={`absolute left-0 right-0 z-30 transition-opacity duration-150 ${
+            chromeBelow ? 'top-full pt-1' : 'bottom-full pb-1'
+          } ${showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
-            {locked ? (
-              <span
-                className="flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0"
-                title="Position ist fixiert"
-              >
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>Fixiert</span>
-              </span>
-            ) : (
-              <GripHorizontal className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
-            {block.blockType === 'map' && (
-              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                OpenStreetMap
-              </span>
-            )}
-            {block.blockType === 'markdown' && (
+          <div className="rounded-lg bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 shadow-md overflow-hidden text-slate-800 dark:text-slate-100">
+            <div
+              onPointerDown={locked ? undefined : handleDragStart}
+              className={`h-7 px-2 flex items-center justify-between gap-2 ${
+                locked ? 'cursor-default' : 'cursor-move'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {locked ? (
+                  <span
+                    className="flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0"
+                    title="Position ist fixiert"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Fixiert</span>
+                  </span>
+                ) : (
+                  <GripHorizontal className="w-4 h-4 text-slate-400 shrink-0" />
+                )}
+                {block.blockType === 'map' && (
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                    OpenStreetMap
+                  </span>
+                )}
+                {block.blockType === 'markdown' && (
+                  <div
+                    className="flex items-center gap-1"
+                    onPointerDown={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setMdMode('edit')}
+                      className={`h-5 px-1.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                        mdMode === 'edit'
+                          ? 'bg-[#6B21A8] text-white'
+                          : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Edit3 className="w-3 h-3" />
+                      <span>Bearbeiten</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMdMode('preview')}
+                      className={`h-5 px-1.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                        mdMode === 'preview'
+                          ? 'bg-[#6B21A8] text-white'
+                          : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Vorschau</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={switchMarkdownToNote}
+                      title="In Rich-Text-Block umwandeln"
+                      className="h-5 px-1.5 rounded text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Rich Text
+                    </button>
+                  </div>
+                )}
+              </div>
               <div
-                className="flex items-center gap-1"
+                className="flex items-center gap-1 shrink-0"
                 onPointerDown={(e) => e.stopPropagation()}
               >
+                {rotation !== 0 && (
+                  <button
+                    type="button"
+                    disabled={locked}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      commitRotationValue(0);
+                    }}
+                    title="Drehung auf 0° zurücksetzen"
+                    aria-label="Drehung auf 0 Grad zurücksetzen"
+                    className="h-5 px-1.5 rounded text-[10px] font-mono tabular-nums flex items-center gap-1 text-[#6B21A8] dark:text-purple-300 bg-purple-500/10 hover:bg-purple-500/20 disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    <span>{formatRotationDeg(rotation)}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setMdMode('edit')}
-                  className={`h-5 px-1.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                    mdMode === 'edit'
-                      ? 'bg-[#6B21A8] text-white'
-                      : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleLocked();
+                  }}
+                  title={locked ? 'Fixierung aufheben' : 'Textfeld fixieren (nicht verschiebbar)'}
+                  aria-label={locked ? 'Fixierung aufheben' : 'Textfeld fixieren'}
+                  className={`p-0.5 rounded transition-colors cursor-pointer ${
+                    locked
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                   }`}
                 >
-                  <Edit3 className="w-3 h-3" />
-                  <span>Bearbeiten</span>
+                  {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMdMode('preview')}
-                  className={`h-5 px-1.5 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                    mdMode === 'preview'
-                      ? 'bg-[#6B21A8] text-white'
-                      : 'text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAppearanceOpen(false);
+                    setLayerOpen((v) => !v);
+                  }}
+                  title="Anordnung ändern (Ebenen)"
+                  aria-label="Anordnung ändern"
+                  className={`p-0.5 rounded transition-colors cursor-pointer ${
+                    layerOpen
+                      ? 'text-[#6B21A8] dark:text-purple-400'
+                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
                   }`}
                 >
-                  <Eye className="w-3 h-3" />
-                  <span>Vorschau</span>
+                  <Layers className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={switchMarkdownToNote}
-                  title="In Rich-Text-Block umwandeln"
-                  className="h-5 px-1.5 rounded text-[11px] text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setLayerOpen(false);
+                    setAppearanceOpen((v) => !v);
+                  }}
+                  title="Hintergrundfarbe & Transparenz"
+                  aria-label="Hintergrundfarbe und Transparenz"
+                  className={`p-0.5 rounded transition-colors cursor-pointer ${
+                    appearanceOpen || appearance.bgColor || appearance.bgOpacity !== defaultOpacity
+                      ? 'text-[#6B21A8] dark:text-purple-400'
+                      : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
+                  }`}
                 >
-                  Rich Text
+                  <Palette className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete();
+                  }}
+                  title="Block entfernen"
+                  className="text-slate-400 hover:text-red-500 p-0.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Contextual Rich-Text Formatting Toolbar for Note Blocks */}
+            {block.blockType === 'note' && (selected || isFocused) && (
+              <div
+                className="px-2 py-1.5 border-t border-slate-200/80 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#151821] flex flex-wrap items-center gap-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {/* Font Family */}
+                <select
+                  aria-label="Schriftart"
+                  title="Schriftart"
+                  value={formatState.fontFamily}
+                  onChange={(e) => applyInlineSpanStyle('fontFamily', e.target.value)}
+                  className="h-7 px-1.5 rounded-md bg-white dark:bg-[#111318] border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[116px]"
+                >
+                  {TEXT_FONTS.map((f) => (
+                    <option key={f.id} value={f.css}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Font Size */}
+                <select
+                  aria-label="Textgröße"
+                  title="Textgröße"
+                  value={formatState.fontSize}
+                  onChange={(e) => applyInlineSpanStyle('fontSize', `${e.target.value}px`)}
+                  className="h-7 px-1.5 rounded-md bg-white dark:bg-[#111318] border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+                >
+                  {TEXT_SIZES.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz}px
+                    </option>
+                  ))}
+                </select>
+
+                <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+                {/* Bold, Italic, Underline, Strikethrough */}
+                {(
+                  [
+                    { cmd: 'bold', icon: Bold, label: 'Fett (Strg+B)', active: formatState.bold },
+                    { cmd: 'italic', icon: Italic, label: 'Kursiv (Strg+I)', active: formatState.italic },
+                    {
+                      cmd: 'underline',
+                      icon: Underline,
+                      label: 'Unterstrichen (Strg+U)',
+                      active: formatState.underline,
+                    },
+                    {
+                      cmd: 'strikeThrough',
+                      icon: Strikethrough,
+                      label: 'Durchgestrichen',
+                      active: formatState.strikeThrough,
+                    },
+                  ] as const
+                ).map((btn) => {
+                  const Icon = btn.icon;
+                  return (
+                    <button
+                      key={btn.cmd}
+                      type="button"
+                      title={btn.label}
+                      aria-label={btn.label}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        execRichCommand(btn.cmd);
+                      }}
+                      className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                        btn.active
+                          ? 'bg-[#6B21A8] text-white'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+
+                <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+                {/* Text Color Picker */}
+                <label
+                  title="Textfarbe wählen"
+                  className="w-7 h-7 rounded-md hover:bg-slate-200/80 dark:hover:bg-slate-800 flex flex-col items-center justify-center cursor-pointer relative"
+                >
+                  <span className="text-[11px] font-bold leading-none text-slate-800 dark:text-slate-200">
+                    A
+                  </span>
+                  <span
+                    className="w-3.5 h-1 rounded-xs mt-0.5"
+                    style={{ backgroundColor: formatState.color }}
+                  />
+                  <input
+                    type="color"
+                    aria-label="Textfarbe"
+                    value={HEX_COLOR_RE.test(formatState.color) ? formatState.color : '#111827'}
+                    onChange={(e) => applyInlineSpanStyle('color', e.target.value)}
+                    className="sr-only"
+                  />
+                </label>
+
+                <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+                {/* Alignment & Lists */}
+                {(
+                  [
+                    { cmd: 'justifyLeft', icon: AlignLeft, label: 'Linksbündig' },
+                    { cmd: 'justifyCenter', icon: AlignCenter, label: 'Zentriert' },
+                    { cmd: 'justifyRight', icon: AlignRight, label: 'Rechtsbündig' },
+                    { cmd: 'insertUnorderedList', icon: List, label: 'Aufzählung' },
+                    { cmd: 'insertOrderedList', icon: ListOrdered, label: 'Nummerierte Liste' },
+                    { cmd: 'removeFormat', icon: RemoveFormatting, label: 'Formatierung entfernen' },
+                  ] as const
+                ).map((btn) => {
+                  const Icon = btn.icon;
+                  return (
+                    <button
+                      key={btn.cmd}
+                      type="button"
+                      title={btn.label}
+                      aria-label={btn.label}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        execRichCommand(btn.cmd);
+                      }}
+                      className="w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+
+                <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
+
+                <button
+                  type="button"
+                  title="Zu Markdown-Modus wechseln"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    switchNoteToMarkdown();
+                  }}
+                  className="h-7 px-1.5 rounded-md text-[11px] font-mono font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <FileCode2 className="w-3.5 h-3.5" />
+                  <span>MD</span>
                 </button>
               </div>
             )}
+
+            {/* Contextual Markdown Syntax Helper Toolbar */}
+            {block.blockType === 'markdown' && mdMode === 'edit' && (selected || isFocused) && (
+              <div
+                className="px-2 py-1.5 border-t border-slate-200/80 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#151821] flex flex-wrap items-center gap-1"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                {(
+                  [
+                    { icon: Heading1, label: 'Überschrift 1', before: '# ', after: '', ph: 'Überschrift' },
+                    { icon: Heading2, label: 'Überschrift 2', before: '## ', after: '', ph: 'Untertitel' },
+                    { icon: Bold, label: 'Fett', before: '**', after: '**', ph: 'Fett' },
+                    { icon: Italic, label: 'Kursiv', before: '*', after: '*', ph: 'Kursiv' },
+                    { icon: Strikethrough, label: 'Durchgestrichen', before: '~~', after: '~~', ph: 'Text' },
+                    { icon: Code2, label: 'Inline-Code', before: '`', after: '`', ph: 'code' },
+                    { icon: List, label: 'Aufzählung', before: '- ', after: '', ph: 'Punkt' },
+                    { icon: CheckSquare, label: 'Aufgabe', before: '- [ ] ', after: '', ph: 'Aufgabe' },
+                    { icon: Quote, label: 'Zitat', before: '> ', after: '', ph: 'Zitat' },
+                    { icon: Link2, label: 'Link', before: '[', after: '](https://)', ph: 'Linktext' },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.label}
+                      type="button"
+                      title={item.label}
+                      aria-label={item.label}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        insertMarkdownSyntax(item.before, item.after, item.ph);
+                      }}
+                      className="w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
-          <div
-            className="flex items-center gap-1 shrink-0"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleLocked();
-              }}
-              title={locked ? 'Fixierung aufheben' : 'Textfeld fixieren (nicht verschiebbar)'}
-              aria-label={locked ? 'Fixierung aufheben' : 'Textfeld fixieren'}
-              className={`p-0.5 rounded transition-colors cursor-pointer ${
-                locked
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-              }`}
-            >
-              {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setAppearanceOpen(false);
-                setLayerOpen((v) => !v);
-              }}
-              title="Anordnung ändern (Ebenen)"
-              aria-label="Anordnung ändern"
-              className={`p-0.5 rounded transition-colors cursor-pointer ${
-                layerOpen
-                  ? 'text-[#6B21A8] dark:text-purple-400'
-                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setLayerOpen(false);
-                setAppearanceOpen((v) => !v);
-              }}
-              title="Hintergrundfarbe & Transparenz"
-              aria-label="Hintergrundfarbe und Transparenz"
-              className={`p-0.5 rounded transition-colors cursor-pointer ${
-                appearanceOpen || appearance.bgColor || appearance.bgOpacity !== defaultOpacity
-                  ? 'text-[#6B21A8] dark:text-purple-400'
-                  : 'text-slate-400 hover:text-slate-700 dark:hover:text-slate-200'
-              }`}
-            >
-              <Palette className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete();
-              }}
-              title="Block entfernen"
-              className="text-slate-400 hover:text-red-500 p-0.5 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
+          {chromeBelow && !locked && (
+            <FloatingRotateHandle
+              visible={showChrome}
+              rotation={rotation}
+              isRotating={isRotating}
+              attachedInsideChromeBelow
+              onRotateStart={handleRotateStart}
+              onReset={() => commitRotationValue(0)}
+            />
+          )}
         </div>
       )}
 
@@ -3818,196 +4854,6 @@ function DraggableTextBlock({
           onReorder={onReorder}
           onClose={() => setLayerOpen(false)}
         />
-      )}
-
-      {/* Contextual Rich-Text Formatting Toolbar for Note Blocks */}
-      {block.blockType === 'note' && interactive && canEdit && isFocused && (
-        <div
-          className="px-2 py-1.5 border-b border-slate-200/80 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#151821] flex flex-wrap items-center gap-1"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {/* Font Family */}
-          <select
-            aria-label="Schriftart"
-            title="Schriftart"
-            value={formatState.fontFamily}
-            onChange={(e) => applyInlineSpanStyle('fontFamily', e.target.value)}
-            className="h-7 px-1.5 rounded-md bg-white dark:bg-[#111318] border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[116px]"
-          >
-            {TEXT_FONTS.map((f) => (
-              <option key={f.id} value={f.css}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-
-          {/* Font Size */}
-          <select
-            aria-label="Textgröße"
-            title="Textgröße"
-            value={formatState.fontSize}
-            onChange={(e) => applyInlineSpanStyle('fontSize', `${e.target.value}px`)}
-            className="h-7 px-1.5 rounded-md bg-white dark:bg-[#111318] border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
-          >
-            {TEXT_SIZES.map((sz) => (
-              <option key={sz} value={sz}>
-                {sz}px
-              </option>
-            ))}
-          </select>
-
-          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-          {/* Bold, Italic, Underline, Strikethrough */}
-          {(
-            [
-              { cmd: 'bold', icon: Bold, label: 'Fett (Strg+B)', active: formatState.bold },
-              { cmd: 'italic', icon: Italic, label: 'Kursiv (Strg+I)', active: formatState.italic },
-              {
-                cmd: 'underline',
-                icon: Underline,
-                label: 'Unterstrichen (Strg+U)',
-                active: formatState.underline,
-              },
-              {
-                cmd: 'strikeThrough',
-                icon: Strikethrough,
-                label: 'Durchgestrichen',
-                active: formatState.strikeThrough,
-              },
-            ] as const
-          ).map((btn) => {
-            const Icon = btn.icon;
-            return (
-              <button
-                key={btn.cmd}
-                type="button"
-                title={btn.label}
-                aria-label={btn.label}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  execRichCommand(btn.cmd);
-                }}
-                className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                  btn.active
-                    ? 'bg-[#6B21A8] text-white'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            );
-          })}
-
-          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-          {/* Text Color Picker */}
-          <label
-            title="Textfarbe wählen"
-            className="w-7 h-7 rounded-md hover:bg-slate-200/80 dark:hover:bg-slate-800 flex flex-col items-center justify-center cursor-pointer relative"
-          >
-            <span className="text-[11px] font-bold leading-none text-slate-800 dark:text-slate-200">
-              A
-            </span>
-            <span
-              className="w-3.5 h-1 rounded-xs mt-0.5"
-              style={{ backgroundColor: formatState.color }}
-            />
-            <input
-              type="color"
-              aria-label="Textfarbe"
-              value={HEX_COLOR_RE.test(formatState.color) ? formatState.color : '#111827'}
-              onChange={(e) => applyInlineSpanStyle('color', e.target.value)}
-              className="sr-only"
-            />
-          </label>
-
-          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-          {/* Alignment & Lists */}
-          {(
-            [
-              { cmd: 'justifyLeft', icon: AlignLeft, label: 'Linksbündig' },
-              { cmd: 'justifyCenter', icon: AlignCenter, label: 'Zentriert' },
-              { cmd: 'justifyRight', icon: AlignRight, label: 'Rechtsbündig' },
-              { cmd: 'insertUnorderedList', icon: List, label: 'Aufzählung' },
-              { cmd: 'insertOrderedList', icon: ListOrdered, label: 'Nummerierte Liste' },
-              { cmd: 'removeFormat', icon: RemoveFormatting, label: 'Formatierung entfernen' },
-            ] as const
-          ).map((btn) => {
-            const Icon = btn.icon;
-            return (
-              <button
-                key={btn.cmd}
-                type="button"
-                title={btn.label}
-                aria-label={btn.label}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  execRichCommand(btn.cmd);
-                }}
-                className="w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            );
-          })}
-
-          <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
-
-          <button
-            type="button"
-            title="Zu Markdown-Modus wechseln"
-            onMouseDown={(e) => {
-              e.preventDefault();
-              switchNoteToMarkdown();
-            }}
-            className="h-7 px-1.5 rounded-md text-[11px] font-mono font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
-          >
-            <FileCode2 className="w-3.5 h-3.5" />
-            <span>MD</span>
-          </button>
-        </div>
-      )}
-
-      {/* Contextual Markdown Syntax Helper Toolbar */}
-      {block.blockType === 'markdown' && mdMode === 'edit' && interactive && canEdit && (
-        <div
-          className="px-2 py-1.5 border-b border-slate-200/80 dark:border-slate-700/80 bg-[#F8F9FB] dark:bg-[#151821] flex flex-wrap items-center gap-1"
-          onPointerDown={(e) => e.stopPropagation()}
-        >
-          {(
-            [
-              { icon: Heading1, label: 'Überschrift 1', before: '# ', after: '', ph: 'Überschrift' },
-              { icon: Heading2, label: 'Überschrift 2', before: '## ', after: '', ph: 'Untertitel' },
-              { icon: Bold, label: 'Fett', before: '**', after: '**', ph: 'Fett' },
-              { icon: Italic, label: 'Kursiv', before: '*', after: '*', ph: 'Kursiv' },
-              { icon: Strikethrough, label: 'Durchgestrichen', before: '~~', after: '~~', ph: 'Text' },
-              { icon: Code2, label: 'Inline-Code', before: '`', after: '`', ph: 'code' },
-              { icon: List, label: 'Aufzählung', before: '- ', after: '', ph: 'Punkt' },
-              { icon: CheckSquare, label: 'Aufgabe', before: '- [ ] ', after: '', ph: 'Aufgabe' },
-              { icon: Quote, label: 'Zitat', before: '> ', after: '', ph: 'Zitat' },
-              { icon: Link2, label: 'Link', before: '[', after: '](https://)', ph: 'Linktext' },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.label}
-                type="button"
-                title={item.label}
-                aria-label={item.label}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  insertMarkdownSyntax(item.before, item.after, item.ph);
-                }}
-                className="w-7 h-7 rounded-md text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-              >
-                <Icon className="w-3.5 h-3.5" />
-              </button>
-            );
-          })}
-        </div>
       )}
 
       {block.blockType === 'checklist' ? (
@@ -4057,7 +4903,7 @@ function DraggableTextBlock({
               </div>
             );
           })}
-          {interactive && canEdit && (
+          {interactive && canEdit && showChrome && (
             <button
               type="button"
               onClick={() => {
@@ -4129,11 +4975,15 @@ function DraggableTextBlock({
         <OsmMapBlock
           content={content}
           width={pos.width}
+          zoom={zoom}
+          rotation={rotation}
           canEdit={canEdit}
           interactive={interactive}
-          disableIframePointer={isDraggingOrResizing}
+          showControls={showChrome}
+          disableIframePointer={isDraggingOrResizing || isRotating}
           autoLocate={autoLocateMap}
           onAutoLocateHandled={onAutoLocateMapHandled}
+          onSettingsOpenChange={setMapControlsActive}
           onChange={(nextContent, immediate) => {
             setContent(nextContent);
             if (immediate) {
@@ -4150,6 +5000,7 @@ function DraggableTextBlock({
                 bgOpacity: appearance.bgOpacity,
                 locked,
                 zIndex: block.zIndex ?? 1,
+                rotation,
               });
             } else {
               scheduleSave(nextContent);
@@ -4184,15 +5035,28 @@ function DraggableTextBlock({
         />
       )}
 
-      {/* Right-Edge Width Resize Handle */}
+      {/* Right-Edge Width Resize Handle (visible only on hover/selected in selection mode) */}
       {interactive && canEdit && !locked && (
         <div
           onPointerDown={handleWidthResizeStart}
           title="Breite anpassen"
-          className="absolute top-6 right-0 bottom-1 w-2 cursor-ew-resize opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex items-center justify-center"
+          className={`absolute top-1 right-0 bottom-1 w-2.5 cursor-ew-resize transition-opacity flex items-center justify-center ${
+            showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
         >
-          <span className="w-0.5 h-8 rounded-full bg-slate-300 dark:bg-slate-600" />
+          <span className="w-0.5 h-8 rounded-full bg-slate-400/80 dark:bg-slate-500/90" />
         </div>
+      )}
+
+      {/* Free-Rotation Handle (visible only on hover/selected in selection mode) */}
+      {interactive && canEdit && !locked && !chromeBelow && (
+        <FloatingRotateHandle
+          visible={showChrome}
+          rotation={rotation}
+          isRotating={isRotating}
+          onRotateStart={handleRotateStart}
+          onReset={() => commitRotationValue(0)}
+        />
       )}
     </div>
   );
@@ -4212,10 +5076,12 @@ interface DraggableAttachmentCardProps {
   attachment: PageAttachment;
   zoom: number;
   interactive: boolean;
+  selected: boolean;
   canEdit: boolean;
   darkMode: boolean;
   layerRank: number;
   layerTotal: number;
+  onSelect: () => void;
   onReorder: (action: WindowLayerAction) => void;
   onUpdateLayout: (layout: {
     x?: number;
@@ -4226,6 +5092,7 @@ interface DraggableAttachmentCardProps {
     bgOpacity?: number;
     locked?: boolean;
     zIndex?: number;
+    rotation?: number;
   }) => void;
   onDelete: () => void;
 }
@@ -4234,10 +5101,12 @@ function DraggableAttachmentCard({
   attachment,
   zoom,
   interactive,
+  selected,
   canEdit,
   darkMode,
   layerRank,
   layerTotal,
+  onSelect,
   onReorder,
   onUpdateLayout,
   onDelete,
@@ -4248,6 +5117,9 @@ function DraggableAttachmentCard({
     width: attachment.width,
     height: attachment.height,
   });
+  const [rotation, setRotation] = useState<number>(() =>
+    normalizeRotationDeg(attachment.rotation ?? 0)
+  );
   const [appearance, setAppearance] = useState<{ bgColor: string | null; bgOpacity: number }>({
     bgColor: attachment.bgColor ?? null,
     bgOpacity: attachment.bgOpacity ?? 95,
@@ -4255,6 +5127,9 @@ function DraggableAttachmentCard({
   const [locked, setLocked] = useState(Boolean(attachment.locked));
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [layerOpen, setLayerOpen] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isDraggingOrResizing, setIsDraggingOrResizing] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
   const cardRootRef = useRef<HTMLDivElement | null>(null);
   const appearanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -4265,6 +5140,7 @@ function DraggableAttachmentCard({
       width: attachment.width,
       height: attachment.height,
     });
+    setRotation(normalizeRotationDeg(attachment.rotation ?? 0));
     setAppearance({
       bgColor: attachment.bgColor ?? null,
       bgOpacity: attachment.bgOpacity ?? 95,
@@ -4275,10 +5151,19 @@ function DraggableAttachmentCard({
     attachment.y,
     attachment.width,
     attachment.height,
+    attachment.rotation,
     attachment.bgColor,
     attachment.bgOpacity,
     attachment.locked,
   ]);
+
+  useEffect(() => {
+    if (!interactive) {
+      setIsHovered(false);
+      setAppearanceOpen(false);
+      setLayerOpen(false);
+    }
+  }, [interactive]);
 
   useEffect(() => {
     if (!appearanceOpen && !layerOpen) return;
@@ -4304,6 +5189,7 @@ function DraggableAttachmentCard({
         bgColor: next.bgColor,
         bgOpacity: next.bgOpacity,
         locked,
+        rotation,
       });
     } else {
       appearanceTimerRef.current = setTimeout(() => {
@@ -4312,6 +5198,7 @@ function DraggableAttachmentCard({
           bgColor: next.bgColor,
           bgOpacity: next.bgOpacity,
           locked,
+          rotation,
         });
       }, 220);
     }
@@ -4326,6 +5213,19 @@ function DraggableAttachmentCard({
       bgColor: appearance.bgColor,
       bgOpacity: appearance.bgOpacity,
       locked: nextLocked,
+      rotation,
+    });
+  };
+
+  const commitAttachmentRotation = (nextRotation: number) => {
+    const cleanRotation = normalizeRotationDeg(nextRotation);
+    setRotation(cleanRotation);
+    onUpdateLayout({
+      ...box,
+      bgColor: appearance.bgColor,
+      bgOpacity: appearance.bgOpacity,
+      locked,
+      rotation: cleanRotation,
     });
   };
 
@@ -4335,6 +5235,7 @@ function DraggableAttachmentCard({
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = { ...box };
+    setIsDraggingOrResizing(true);
 
     const onMove = (me: PointerEvent) => {
       setBox({
@@ -4346,6 +5247,8 @@ function DraggableAttachmentCard({
     const onUp = (me: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setIsDraggingOrResizing(false);
       const next = {
         ...orig,
         x: Math.max(8, Math.round(orig.x + (me.clientX - startX) / zoom)),
@@ -4357,10 +5260,12 @@ function DraggableAttachmentCard({
         bgColor: appearance.bgColor,
         bgOpacity: appearance.bgOpacity,
         locked,
+        rotation,
       });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -4369,21 +5274,40 @@ function DraggableAttachmentCard({
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = { ...box };
+    const rad = (rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    setIsDraggingOrResizing(true);
+
+    const calcSize = (clientX: number, clientY: number) => {
+      const worldDx = (clientX - startX) / zoom;
+      const worldDy = (clientY - startY) / zoom;
+      const localDx = worldDx * cos + worldDy * sin;
+      const localDy = -worldDx * sin + worldDy * cos;
+      return {
+        width: Math.max(220, Math.min(1100, orig.width + localDx)),
+        height: Math.max(120, Math.min(1100, orig.height + localDy)),
+      };
+    };
 
     const onMove = (me: PointerEvent) => {
+      const sized = calcSize(me.clientX, me.clientY);
       setBox({
         ...orig,
-        width: Math.max(220, Math.min(1100, orig.width + (me.clientX - startX) / zoom)),
-        height: Math.max(120, Math.min(1100, orig.height + (me.clientY - startY) / zoom)),
+        width: sized.width,
+        height: sized.height,
       });
     };
     const onUp = (me: PointerEvent) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setIsDraggingOrResizing(false);
+      const sized = calcSize(me.clientX, me.clientY);
       const next = {
         ...orig,
-        width: Math.max(220, Math.min(1100, Math.round(orig.width + (me.clientX - startX) / zoom))),
-        height: Math.max(120, Math.min(1100, Math.round(orig.height + (me.clientY - startY) / zoom))),
+        width: Math.round(sized.width),
+        height: Math.round(sized.height),
       };
       setBox(next);
       onUpdateLayout({
@@ -4391,10 +5315,50 @@ function DraggableAttachmentCard({
         bgColor: appearance.bgColor,
         bgOpacity: appearance.bgOpacity,
         locked,
+        rotation,
       });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleRotateStart = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!canEdit || locked || !cardRootRef.current) return;
+    e.stopPropagation();
+    e.preventDefault();
+    onSelect();
+    const rect = cardRootRef.current.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const startAngle = Math.atan2(e.clientY - cy, e.clientX - cx) * (180 / Math.PI);
+    const origRotation = rotation;
+    let latestRotation = origRotation;
+    setIsDraggingOrResizing(true);
+    setIsRotating(true);
+
+    const onMove = (me: PointerEvent) => {
+      const currentAngle = Math.atan2(me.clientY - cy, me.clientX - cx) * (180 / Math.PI);
+      latestRotation = snapInteractiveRotation(
+        origRotation + (currentAngle - startAngle),
+        me.shiftKey,
+        me.altKey
+      );
+      setRotation(latestRotation);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setIsDraggingOrResizing(false);
+      setIsRotating(false);
+      if (latestRotation !== origRotation) {
+        commitAttachmentRotation(latestRotation);
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const KindIcon =
@@ -4408,147 +5372,200 @@ function DraggableAttachmentCard({
 
   const defaultHex = darkMode ? '#161922' : '#FFFFFF';
   const effectiveHex = appearance.bgColor || defaultHex;
-  const surfaceBg = hexToRgba(effectiveHex, appearance.bgOpacity);
+  const hasExplicitBg = Boolean(appearance.bgColor) || appearance.bgOpacity !== 95;
+  const surfaceBg = hasExplicitBg ? hexToRgba(effectiveHex, appearance.bgOpacity) : 'transparent';
   const hasOpaqueCustomBg = Boolean(appearance.bgColor) && appearance.bgOpacity >= 40;
   const surfaceIsDark = hasOpaqueCustomBg ? isDarkHex(appearance.bgColor!) : darkMode;
-  const headerBg =
-    appearance.bgOpacity === 0
-      ? 'transparent'
-      : surfaceIsDark
-        ? 'rgba(255, 255, 255, 0.05)'
-        : 'rgba(15, 23, 42, 0.04)';
   const textToneClass = hasOpaqueCustomBg
     ? surfaceIsDark
-      ? 'text-slate-100 border-white/15'
-      : 'text-slate-900 border-black/10'
-    : 'text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-700';
+      ? 'text-slate-100'
+      : 'text-slate-900'
+    : 'text-slate-800 dark:text-slate-200';
+
+  const isActive =
+    interactive && (selected || appearanceOpen || layerOpen || isDraggingOrResizing || isRotating);
+  const showChrome = interactive && (isHovered || isActive);
+  const chromeBelow = box.y < 48;
+  const frameClass = !showChrome
+    ? 'border-transparent shadow-none'
+    : isActive
+      ? 'border-[#6B21A8]/60 dark:border-purple-400/70 shadow-sm'
+      : 'border-slate-300/90 dark:border-slate-600/90';
+  const computedZ =
+    appearanceOpen || layerOpen
+      ? 9999
+      : isActive
+        ? 5000 + (attachment.zIndex ?? 1)
+        : isHovered && interactive
+          ? 4000 + (attachment.zIndex ?? 1)
+          : (attachment.zIndex ?? 1);
 
   return (
     <div
       ref={cardRootRef}
-      className={`absolute rounded-xl border shadow-xs ${
+      className={`absolute rounded-xl border transition-colors ${
         interactive ? 'pointer-events-auto' : 'pointer-events-none'
-      } ${textToneClass}`}
+      } ${textToneClass} ${frameClass}`}
       style={{
         left: `${box.x}px`,
         top: `${box.y}px`,
         width: `${box.width}px`,
         backgroundColor: surfaceBg,
-        zIndex: appearanceOpen || layerOpen ? 9999 : (attachment.zIndex ?? 1),
+        zIndex: computedZ,
+        transform: rotation !== 0 ? `rotate(${rotation}deg)` : undefined,
+        transformOrigin: 'center center',
+      }}
+      onPointerEnter={() => {
+        if (interactive) setIsHovered(true);
+      }}
+      onPointerLeave={() => {
+        setIsHovered(false);
+      }}
+      onPointerDown={(e) => {
+        if (!interactive) return;
+        e.stopPropagation();
+        onSelect();
       }}
       onClick={(e) => e.stopPropagation()}
     >
-      {/* Header Bar */}
-      <div
-        onPointerDown={interactive && canEdit && !locked ? handleDragStart : undefined}
-        className={`h-9 px-2.5 rounded-t-xl border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-2 ${
-          interactive && canEdit && !locked ? 'cursor-move' : 'cursor-default'
-        }`}
-        style={{ backgroundColor: headerBg }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          {interactive && canEdit && (
-            locked ? (
-              <Lock
-                className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0"
-                aria-label="Fixiert"
-              />
-            ) : (
-              <GripHorizontal className="w-3.5 h-3.5 opacity-60 shrink-0" />
-            )
-          )}
-          <KindIcon className="w-3.5 h-3.5 text-[#6B21A8] dark:text-purple-400 shrink-0" />
-          <span
-            className="text-xs font-medium truncate"
-            title={attachment.filename}
-          >
-            {attachment.filename}
-          </span>
-          <span className="text-[11px] font-mono tabular-nums opacity-60 shrink-0">
-            {formatFileSize(attachment.sizeBytes)}
-          </span>
-        </div>
-
-        {interactive && (
+      {/* Floating Header Bar (zero layout shift; shown only on hover or selection in select mode) */}
+      {interactive && (
+        <div
+          className={`absolute left-0 right-0 z-30 transition-opacity duration-150 ${
+            chromeBelow ? 'top-full pt-1' : 'bottom-full pb-1'
+          } ${showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        >
           <div
-            className="flex items-center gap-1 shrink-0"
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={canEdit && !locked ? handleDragStart : undefined}
+            className={`h-9 px-2.5 rounded-lg bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 shadow-md text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 ${
+              canEdit && !locked ? 'cursor-move' : 'cursor-default'
+            }`}
           >
-            {canEdit && (
-              <>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleLocked();
-                  }}
-                  title={locked ? 'Fixierung aufheben' : 'Fenster fixieren (nicht verschiebbar)'}
-                  aria-label={locked ? 'Fixierung aufheben' : 'Fenster fixieren'}
-                  className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                    locked
-                      ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
-                      : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
-                  }`}
-                >
-                  {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setAppearanceOpen(false);
-                    setLayerOpen((v) => !v);
-                  }}
-                  title="Anordnung ändern (Ebenen)"
-                  aria-label="Anordnung ändern"
-                  className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                    layerOpen
-                      ? 'text-[#6B21A8] dark:text-purple-400 bg-purple-500/10'
-                      : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setLayerOpen(false);
-                    setAppearanceOpen((v) => !v);
-                  }}
-                  title="Hintergrundfarbe & Transparenz"
-                  aria-label="Hintergrundfarbe und Transparenz"
-                  className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
-                    appearanceOpen || appearance.bgColor || appearance.bgOpacity !== 95
-                      ? 'text-[#6B21A8] dark:text-purple-400 bg-purple-500/10'
-                      : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
-                  }`}
-                >
-                  <Palette className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-            <a
-              href={attachment.downloadUrl}
-              download={attachment.filename}
-              title="Datei herunterladen"
-              className="w-7 h-7 rounded-md opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+            <div className="flex items-center gap-2 min-w-0">
+              {canEdit &&
+                (locked ? (
+                  <Lock
+                    className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0"
+                    aria-label="Fixiert"
+                  />
+                ) : (
+                  <GripHorizontal className="w-3.5 h-3.5 opacity-60 shrink-0" />
+                ))}
+              <KindIcon className="w-3.5 h-3.5 text-[#6B21A8] dark:text-purple-400 shrink-0" />
+              <span className="text-xs font-medium truncate" title={attachment.filename}>
+                {attachment.filename}
+              </span>
+              <span className="text-[11px] font-mono tabular-nums opacity-60 shrink-0">
+                {formatFileSize(attachment.sizeBytes)}
+              </span>
+            </div>
+
+            <div
+              className="flex items-center gap-1 shrink-0"
+              onPointerDown={(e) => e.stopPropagation()}
             >
-              <Download className="w-3.5 h-3.5" />
-            </a>
-            {canEdit && (
-              <button
-                type="button"
-                onClick={onDelete}
-                title="Anhang löschen"
-                className="w-7 h-7 rounded-md opacity-70 hover:opacity-100 hover:text-red-600 hover:bg-red-500/10 flex items-center justify-center cursor-pointer"
+              {canEdit && (
+                <>
+                  {rotation !== 0 && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitAttachmentRotation(0);
+                      }}
+                      title="Drehung auf 0° zurücksetzen"
+                      aria-label="Drehung auf 0 Grad zurücksetzen"
+                      className="h-6 px-1.5 rounded-md text-[10px] font-mono tabular-nums flex items-center gap-1 text-[#6B21A8] dark:text-purple-300 bg-purple-500/10 hover:bg-purple-500/20 disabled:opacity-50 disabled:cursor-default cursor-pointer"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>{formatRotationDeg(rotation)}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleLocked();
+                    }}
+                    title={locked ? 'Fixierung aufheben' : 'Fenster fixieren (nicht verschiebbar)'}
+                    aria-label={locked ? 'Fixierung aufheben' : 'Fenster fixieren'}
+                    className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                      locked
+                        ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10'
+                        : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAppearanceOpen(false);
+                      setLayerOpen((v) => !v);
+                    }}
+                    title="Anordnung ändern (Ebenen)"
+                    aria-label="Anordnung ändern"
+                    className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                      layerOpen
+                        ? 'text-[#6B21A8] dark:text-purple-400 bg-purple-500/10'
+                        : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLayerOpen(false);
+                      setAppearanceOpen((v) => !v);
+                    }}
+                    title="Hintergrundfarbe & Transparenz"
+                    aria-label="Hintergrundfarbe und Transparenz"
+                    className={`w-7 h-7 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                      appearanceOpen || appearance.bgColor || appearance.bgOpacity !== 95
+                        ? 'text-[#6B21A8] dark:text-purple-400 bg-purple-500/10'
+                        : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              <a
+                href={attachment.downloadUrl}
+                download={attachment.filename}
+                title="Datei herunterladen"
+                className="w-7 h-7 rounded-md opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
               >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            )}
+                <Download className="w-3.5 h-3.5" />
+              </a>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  title="Anhang löschen"
+                  className="w-7 h-7 rounded-md opacity-70 hover:opacity-100 hover:text-red-600 hover:bg-red-500/10 flex items-center justify-center cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        )}
-      </div>
+          {chromeBelow && canEdit && !locked && (
+            <FloatingRotateHandle
+              visible={showChrome}
+              rotation={rotation}
+              isRotating={isRotating}
+              attachedInsideChromeBelow
+              onRotateStart={handleRotateStart}
+              onReset={() => commitAttachmentRotation(0)}
+            />
+          )}
+        </div>
+      )}
 
       {appearanceOpen && interactive && canEdit && (
         <WindowAppearancePopover
@@ -4577,8 +5594,8 @@ function DraggableAttachmentCard({
         />
       )}
 
-      {/* Content Body */}
-      <div className="rounded-b-xl overflow-hidden">
+      {/* Content Body (pure content at rest) */}
+      <div className="rounded-xl overflow-hidden">
         {attachment.kind === 'image' && (
           <div
             className="bg-transparent flex items-center justify-center overflow-hidden"
@@ -4611,26 +5628,31 @@ function DraggableAttachmentCard({
             <iframe
               src={attachment.mediaUrl}
               title={attachment.filename}
-              className="w-full h-full border-0"
+              className={`w-full h-full border-0 ${
+                !interactive || isDraggingOrResizing || isRotating ? 'pointer-events-none' : ''
+              }`}
             />
           </div>
         )}
 
         {attachment.kind === 'file' && (
-          <div className="p-3.5 flex items-center justify-between gap-3">
-            <div className="min-w-0">
-              <p className="text-sm font-medium truncate">
-                {attachment.filename}
-              </p>
-              <p className="text-xs opacity-65 font-mono tabular-nums mt-0.5">
-                {attachment.mimeType} · {formatFileSize(attachment.sizeBytes)}
-              </p>
+          <div className="p-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <FileIcon className="w-5 h-5 text-[#6B21A8] dark:text-purple-400 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-sm font-medium truncate">
+                  {attachment.filename}
+                </p>
+                <p className="text-xs opacity-65 font-mono tabular-nums mt-0.5">
+                  {attachment.mimeType} · {formatFileSize(attachment.sizeBytes)}
+                </p>
+              </div>
             </div>
-            {interactive && (
+            {interactive && showChrome && (
               <a
                 href={attachment.downloadUrl}
                 download={attachment.filename}
-                className="h-9 px-3 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                className="h-8 px-2.5 rounded-lg bg-[#6B21A8] hover:bg-[#581C87] text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Laden</span>
@@ -4640,15 +5662,28 @@ function DraggableAttachmentCard({
         )}
       </div>
 
-      {/* Bottom-Right Resize Handle for Image/Video/PDF */}
+      {/* Bottom-Right Resize Handle for Image/Video/PDF (visible only on hover/selected in select mode) */}
       {interactive && canEdit && !locked && attachment.kind !== 'file' && (
         <div
           onPointerDown={handleResizeStart}
           title="Größe ändern"
-          className="absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 rounded-br-xl bg-gradient-to-tl from-slate-200/80 dark:from-slate-700/80 to-transparent"
+          className={`absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 rounded-br-xl bg-gradient-to-tl from-slate-200/85 dark:from-slate-700/85 to-transparent transition-opacity duration-150 ${
+            showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+          }`}
         >
           <span className="w-2 h-2 border-r-2 border-b-2 border-slate-500 dark:border-slate-300" />
         </div>
+      )}
+
+      {/* Free-Rotation Handle (visible only on hover/selected in selection mode) */}
+      {interactive && canEdit && !locked && !chromeBelow && (
+        <FloatingRotateHandle
+          visible={showChrome}
+          rotation={rotation}
+          isRotating={isRotating}
+          onRotateStart={handleRotateStart}
+          onReset={() => commitAttachmentRotation(0)}
+        />
       )}
     </div>
   );
