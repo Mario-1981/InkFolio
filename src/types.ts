@@ -425,6 +425,7 @@ export interface StorageEncryptionStatus {
   configured: boolean;
   active: boolean;
   algorithm: 'AES-256-GCM';
+  metadataObfuscated: boolean;
   keyFormat: 'hex-256' | 'base64-256' | 'passphrase-scrypt' | 'invalid' | 'none';
   appliesTo: ('s3' | 'webdav')[];
   error?: string;

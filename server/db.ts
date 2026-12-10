@@ -4925,6 +4925,11 @@ export async function syncAllNotebooksToStorage(
     }
   }
 
+  // After migrating/syncing all notebooks into the opaque encrypted Stealth Vault, wipe any legacy plaintext paths
+  if (targetProvider.encrypted && targetProvider.cleanupLegacyPlaintextObjects) {
+    await targetProvider.cleanupLegacyPlaintextObjects().catch(() => {});
+  }
+
   return {
     notebooks: notebooksCount,
     sections: sectionsCount,

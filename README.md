@@ -48,7 +48,7 @@
 - **Flexible Datenbank:** Out-of-the-box mit **SQLite** (Node.js built-in `node:sqlite`) oder produktiv mit **MariaDB / MySQL** inklusive Live-Migration und SQL-Export im Admin-Panel
 - **Strukturierte Ordner-Ablage (Nextcloud-ähnlich):** Notizbücher, Abschnitte, Seiten (`content.md` + JSON), Versionen und Anhänge werden übersichtlich in Ordnerstrukturen abgelegt
 - **Pluggable Storage Backends:** Unterstützt **Lokalen Speicher**, **S3-kompatiblen Object Storage** (AWS S3, MinIO, Hetzner, Cloudflare R2, Wasabi u. a.) sowie **WebDAV** (Nextcloud, ownCloud, Synology, Hetzner Storage Box) inklusive Live-Migration im Admin-Panel
-- **AES-256-GCM-Verschlüsselung:** Optionale Verschlüsselung aller in **S3** und **WebDAV** gespeicherten Objekte über die Umgebungsvariable `STORAGE_ENCRYPTION_KEY`
+- **AES-256-GCM-Verschlüsselung & Stealth-Tarnung:** Bei gesetztem `STORAGE_ENCRYPTION_KEY` werden in **S3** und **WebDAV** nicht nur alle Dateiinhalte verschlüsselt, sondern auch Ordnerstruktur, Dateinamen, Dateiendungen, Dateiköpfe (kein Klartext-Header) und exakte Dateigrößen (Bucket-Padding) vollständig verborgen – extern sichtbar sind nur neutrale Hex-Blobs (`a7/3f91…`, `application/octet-stream`)
 
 ---
 
@@ -176,15 +176,15 @@ Alle unterstützten Variablen sind in [`.env.example`](./.env.example) dokumenti
 | `S3_ENDPOINT` | Endpunkt-URL eines S3-kompatiblen Speichers | – |
 | `S3_REGION` | S3-Region | `eu-central-1` |
 | `S3_BUCKET` | Name des S3-Buckets | – |
-| `S3_PREFIX` | Optionaler Objekt-Präfix im Bucket | `inkfolio` |
+| `S3_PREFIX` | Optionaler Objekt-Präfix im Bucket (neutral empfohlen) | `vault` |
 | `S3_ACCESS_KEY_ID` | S3 Access Key ID | – |
 | `S3_SECRET_ACCESS_KEY` | S3 Secret Access Key | – |
 | `S3_FORCE_PATH_STYLE` | Path-Style-Zugriff für S3-kompatible Dienste wie MinIO (`true`/`false`) | `true` |
 | `WEBDAV_URL` | Basis-URL des WebDAV-Servers (z. B. Nextcloud-WebDAV-Endpunkt) | – |
-| `WEBDAV_BASE_PATH` | Unterpfad im WebDAV-Speicher | `inkfolio` |
+| `WEBDAV_BASE_PATH` | Unterpfad im WebDAV-Speicher (neutral empfohlen) | `vault` |
 | `WEBDAV_USERNAME` | WebDAV-Benutzername | – |
 | `WEBDAV_PASSWORD` | WebDAV-Passwort / App-Passwort | – |
-| `STORAGE_ENCRYPTION_KEY` | AES-256-GCM-Schlüssel für S3 & WebDAV (64 Hex-Zeichen, 32-Byte Base64 oder Passphrase ≥ 16 Zeichen, z. B. `openssl rand -hex 32`) | *(aus)* |
+| `STORAGE_ENCRYPTION_KEY` | AES-256-GCM-Schlüssel + Stealth-Tarnung (Pfade, Namen, Typen, Header & Größen verborgen) für S3 & WebDAV (`openssl rand -hex 32`) | *(aus)* |
 
 ---
 

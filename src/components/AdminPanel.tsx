@@ -1033,7 +1033,7 @@ export function AdminPanel({
                     <div className="space-y-0.5 min-w-0">
                       <div className="font-semibold flex flex-wrap items-center gap-x-2 gap-y-0.5">
                         <span>
-                          AES-256-GCM Verschlüsselung (S3 & WebDAV):{' '}
+                          AES-256-GCM + Stealth-Tarnung (S3 & WebDAV):{' '}
                           {storageStatus.encryption.keyFormat === 'invalid'
                             ? 'Ungültiger Schlüssel'
                             : storageStatus.encryption.active
@@ -1055,12 +1055,16 @@ export function AdminPanel({
                       {storageStatus.encryption.keyFormat === 'invalid' ? (
                         <p className="text-[11px] opacity-90">{storageStatus.encryption.error}</p>
                       ) : storageStatus.encryption.configured ? (
-                        <p className="text-[11px] opacity-85">
-                          Alle Objekte auf S3 und WebDAV werden serverseitig mit{' '}
-                          <span className="font-mono">AES-256-GCM</span> und pfadgebundener
-                          Integritätsprüfung über <span className="font-mono">STORAGE_ENCRYPTION_KEY</span>{' '}
-                          verschlüsselt. Mit „Jetzt synchronisieren“ können bestehende Dateien neu
-                          verschlüsselt werden.
+                        <p className="text-[11px] opacity-85 leading-relaxed">
+                          Alle Objekte auf S3 und WebDAV werden mit{' '}
+                          <span className="font-mono">AES-256-GCM</span> verschlüsselt und zusätzlich
+                          vollständig getarnt: Ordnerstruktur, Dateinamen, Dateiendungen, Dateiköpfe
+                          und exakte Dateigrößen (Padding) sind extern nicht mehr erkennbar (nur
+                          neutrale Hex-Blobs wie <span className="font-mono">a7/3f91…</span> mit{' '}
+                          <span className="font-mono">application/octet-stream</span>). Wähle auch
+                          einen neutralen Präfix/Basisordner (z. B.{' '}
+                          <span className="font-mono">vault</span>). Mit „Jetzt synchronisieren“
+                          werden ältere Klartext-Pfade automatisch umgestellt und bereinigt.
                         </p>
                       ) : (
                         <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1069,7 +1073,8 @@ export function AdminPanel({
                             STORAGE_ENCRYPTION_KEY
                           </span>{' '}
                           (z. B. via <span className="font-mono">openssl rand -hex 32</span>), um
-                          alle S3- und WebDAV-Dateien automatisch mit AES-256-GCM zu verschlüsseln.
+                          alle S3- und WebDAV-Dateien automatisch mit AES-256-GCM zu verschlüsseln
+                          und Pfade, Dateinamen, Dateitypen sowie Größen vollständig zu tarnen.
                         </p>
                       )}
                     </div>
@@ -1249,7 +1254,7 @@ export function AdminPanel({
                             value={s3Prefix}
                             disabled={storageStatus.envControlled}
                             onChange={(e) => setS3Prefix(e.target.value)}
-                            placeholder="inkfolio"
+                            placeholder="vault"
                             className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-slate-100"
                           />
                         </div>
@@ -1321,7 +1326,7 @@ export function AdminPanel({
                           value={webdavBasePath}
                           disabled={storageStatus.envControlled}
                           onChange={(e) => setWebdavBasePath(e.target.value)}
-                          placeholder="InkFolio"
+                          placeholder="vault"
                           className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono text-slate-900 dark:text-slate-100"
                         />
                       </div>

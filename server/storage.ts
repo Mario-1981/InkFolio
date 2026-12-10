@@ -58,6 +58,7 @@ export interface StorageProvider {
   listPrefix(prefix?: string): Promise<StorageEntryInfo[]>;
   deletePrefix(prefix: string): Promise<number>;
   isObjectEncrypted?(key: string): Promise<boolean>;
+  cleanupLegacyPlaintextObjects?(): Promise<number>;
   testConnection(): Promise<{ ok: boolean; details: string }>;
 }
 
@@ -234,14 +235,16 @@ export function createDefaultStorageConfig(): StoredStorageConfig {
       endpoint: (process.env.S3_ENDPOINT || '').trim(),
       region: (process.env.S3_REGION || 'eu-central-1').trim() || 'eu-central-1',
       bucket: (process.env.S3_BUCKET || '').trim(),
-      prefix: (process.env.S3_PREFIX || 'inkfolio').trim(),
+      prefix:
+        process.env.S3_PREFIX !== undefined ? process.env.S3_PREFIX.trim() : 'vault',
       accessKeyId: (process.env.S3_ACCESS_KEY_ID || '').trim(),
       secretAccessKey: (process.env.S3_SECRET_ACCESS_KEY || '').trim(),
       forcePathStyle: (process.env.S3_FORCE_PATH_STYLE || 'true').toLowerCase() !== 'false',
     },
     webdav: {
       url: (process.env.WEBDAV_URL || '').trim(),
-      basePath: (process.env.WEBDAV_BASE_PATH || 'inkfolio').trim(),
+      basePath:
+        process.env.WEBDAV_BASE_PATH !== undefined ? process.env.WEBDAV_BASE_PATH.trim() : 'vault',
       username: (process.env.WEBDAV_USERNAME || '').trim(),
       password: (process.env.WEBDAV_PASSWORD || '').trim(),
     },
@@ -1128,8 +1131,9 @@ export class WebDavStorageProvider implements StorageProvider {
   }
 }
 
-// ---------- 4. AES-256-GCM Encryption Layer for S3 & WebDAV ----------
+// ---------- 4. AES-256-GCM Zero-Metadata Stealth Vault for S3 & WebDAV ----------
 
+// Legacy v1 header constants (retained strictly for transparent read/migration of pre-existing v1 objects)
 const ENCRYPTION_MAGIC = Buffer.from('INKFENC1', 'ascii'); // 8 bytes
 const ENCRYPTION_VERSION = 1; // 1 byte
 const ENCRYPTION_IV_BYTES = 12; // 12 bytes (NIST SP 800-38D standard GCM nonce)
@@ -1138,6 +1142,12 @@ const ENCRYPTION_HEADER_BYTES =
   ENCRYPTION_MAGIC.length + 1 + ENCRYPTION_IV_BYTES + ENCRYPTION_TAG_BYTES; // 37 bytes
 const SCRYPT_KEY_DERIVATION_SALT = 'inkfolio-storage-aes256-gcm-v1';
 
+// Stealth Vault v2 constants (zero plaintext header, opaque flat hex keys, bucketized random padding)
+const STEALTH_VERSION = 2; // 1 byte (stored INSIDE encrypted payload, never in plaintext)
+const STEALTH_ENVELOPE_OVERHEAD = ENCRYPTION_IV_BYTES + ENCRYPTION_TAG_BYTES; // 28 bytes (IV + AuthTag only)
+const STEALTH_CATALOG_LOGICAL_KEY = '__vault_catalog_v2__';
+const OPAQUE_VAULT_KEY_RE = /^[0-9a-f]{2}\/[0-9a-f]{62}$/;
+
 interface ResolvedEncryptionKey {
   configured: boolean;
   key: Buffer | null;
@@ -1145,8 +1155,60 @@ interface ResolvedEncryptionKey {
   error?: string;
 }
 
+interface DerivedVaultKeys {
+  pathKey: Buffer;
+  dataKey: Buffer;
+}
+
+interface VaultCatalogEntry {
+  size: number;
+  lastModified: string;
+}
+
 let cachedScryptRaw: string | null = null;
 let cachedScryptKey: Buffer | null = null;
+
+export function deriveVaultKeys(masterKey: Buffer): DerivedVaultKeys {
+  if (masterKey.length !== 32) {
+    throw new Error('AES-256-GCM erfordert einen exakt 32 Byte langen Schlüssel.');
+  }
+  const pathKey = Buffer.from(
+    crypto.hkdfSync('sha256', masterKey, 'inkfolio-vault-salt-v2', 'inkfolio-vault-path-v2', 32)
+  );
+  const dataKey = Buffer.from(
+    crypto.hkdfSync('sha256', masterKey, 'inkfolio-vault-salt-v2', 'inkfolio-vault-data-v2', 32)
+  );
+  return { pathKey, dataKey };
+}
+
+/**
+ * Maps any logical storage key (e.g. notebooks/.../Steuer.pdf) to a fixed-length,
+ * flat, extensionless, lowercase hex shard path `<2-hex>/<62-hex>` via HMAC-SHA256.
+ * Reveals zero filenames, zero file extensions, zero folder hierarchy, and zero app identity.
+ */
+export function toOpaqueVaultKey(logicalKey: string, pathKey: Buffer): string {
+  const safeKey = normalizeStorageKey(logicalKey);
+  const hex = crypto.createHmac('sha256', pathKey).update(safeKey, 'utf8').digest('hex');
+  return `${hex.slice(0, 2)}/${hex.slice(2)}`;
+}
+
+export function isOpaqueVaultKey(key: string): boolean {
+  return OPAQUE_VAULT_KEY_RE.test(key);
+}
+
+/**
+ * Rounds inner encrypted payload length up to coarse size buckets so exact file/note sizes
+ * are hidden from S3/WebDAV observers while keeping storage overhead low.
+ */
+function computeStealthBucketLength(minInnerBytes: number): number {
+  if (minInnerBytes <= 4096) {
+    return Math.max(512, Math.ceil(minInnerBytes / 512) * 512);
+  }
+  if (minInnerBytes <= 65536) {
+    return Math.ceil(minInnerBytes / 4096) * 4096;
+  }
+  return Math.ceil(minInnerBytes / 16384) * 16384;
+}
 
 export function resolveStorageEncryptionKey(
   rawInput: string | undefined = process.env.STORAGE_ENCRYPTION_KEY
@@ -1168,9 +1230,16 @@ export function resolveStorageEncryptionKey(
   // 2) Explicit "base64:..." or raw 32-byte base64 key
   const explicitB64 = trimmed.startsWith('base64:');
   const b64Candidate = explicitB64 ? trimmed.slice('base64:'.length).trim() : trimmed;
-  if (/^[A-Za-z0-9+/]+={0,2}$/.test(b64Candidate) && b64Candidate.length >= 43 && b64Candidate.length <= 44) {
+  if (
+    /^[A-Za-z0-9+/]+={0,2}$/.test(b64Candidate) &&
+    b64Candidate.length >= 43 &&
+    b64Candidate.length <= 44
+  ) {
     const decoded = Buffer.from(b64Candidate, 'base64');
-    if (decoded.length === 32 && decoded.toString('base64').replace(/=+$/, '') === b64Candidate.replace(/=+$/, '')) {
+    if (
+      decoded.length === 32 &&
+      decoded.toString('base64').replace(/=+$/, '') === b64Candidate.replace(/=+$/, '')
+    ) {
       return {
         configured: true,
         key: decoded,
@@ -1223,6 +1292,7 @@ export function getStorageEncryptionStatus(
     configured: resolved.configured,
     active: resolved.configured && isRemote,
     algorithm: 'AES-256-GCM',
+    metadataObfuscated: resolved.configured && isRemote,
     keyFormat: resolved.keyFormat,
     appliesTo: ['s3', 'webdav'],
     ...(resolved.error ? { error: resolved.error } : {}),
@@ -1230,9 +1300,118 @@ export function getStorageEncryptionStatus(
 }
 
 export function isEncryptedEnvelope(buf: Buffer): boolean {
-  return buf.length >= ENCRYPTION_HEADER_BYTES && buf.subarray(0, ENCRYPTION_MAGIC.length).equals(ENCRYPTION_MAGIC);
+  return (
+    buf.length >= ENCRYPTION_HEADER_BYTES &&
+    buf.subarray(0, ENCRYPTION_MAGIC.length).equals(ENCRYPTION_MAGIC)
+  );
 }
 
+/**
+ * Encrypts payload into Stealth Envelope v2:
+ * Wire bytes: [12-byte random IV][16-byte GCM authTag][ciphertext]
+ * Zero plaintext magic bytes — every byte on S3/WebDAV is indistinguishable from random noise.
+ * Inside ciphertext: [version=2][keyLen:u16][logicalKey UTF-8][dataLen:u32][plaintext][random bucket padding]
+ */
+export function encryptStealthPayload(
+  plaintext: Buffer,
+  dataKey: Buffer,
+  logicalKey: string,
+  opaqueKey: string
+): Buffer {
+  if (dataKey.length !== 32) {
+    throw new Error('AES-256-GCM erfordert einen exakt 32 Byte langen Schlüssel.');
+  }
+  const safeKey = normalizeStorageKey(logicalKey);
+  const keyBytes = Buffer.from(safeKey, 'utf8');
+  if (keyBytes.length > 65535) {
+    throw new Error('Speicherschlüssel überschreitet die maximale Länge.');
+  }
+
+  const headerSize = 1 + 2 + keyBytes.length + 4;
+  const minInnerLen = headerSize + plaintext.length;
+  const targetInnerLen = computeStealthBucketLength(minInnerLen);
+  const padLen = Math.max(0, targetInnerLen - minInnerLen);
+
+  const inner = Buffer.allocUnsafe(targetInnerLen);
+  inner[0] = STEALTH_VERSION;
+  inner.writeUInt16BE(keyBytes.length, 1);
+  keyBytes.copy(inner, 3);
+  inner.writeUInt32BE(plaintext.length, 3 + keyBytes.length);
+  plaintext.copy(inner, headerSize);
+  if (padLen > 0) {
+    crypto.randomFillSync(inner, headerSize + plaintext.length, padLen);
+  }
+
+  const iv = crypto.randomBytes(ENCRYPTION_IV_BYTES);
+  const cipher = crypto.createCipheriv('aes-256-gcm', dataKey, iv, {
+    authTagLength: ENCRYPTION_TAG_BYTES,
+  });
+  // Bind opaqueKey (HMAC of logicalKey) as AAD so blobs cannot be swapped across keys undetected
+  cipher.setAAD(Buffer.from(opaqueKey, 'ascii'));
+  const encrypted = Buffer.concat([cipher.update(inner), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+  return Buffer.concat([iv, authTag, encrypted]);
+}
+
+export function decryptStealthPayload(
+  payload: Buffer,
+  dataKey: Buffer,
+  opaqueKey: string,
+  expectedLogicalKey?: string
+): { logicalKey: string; data: Buffer } {
+  if (dataKey.length !== 32) {
+    throw new Error('AES-256-GCM erfordert einen exakt 32 Byte langen Schlüssel.');
+  }
+  if (payload.length < STEALTH_ENVELOPE_OVERHEAD + 7) {
+    throw new Error(
+      'AES-256-GCM Entschlüsselung fehlgeschlagen: Ungültige oder abgeschnittene verschlüsselte Datei.'
+    );
+  }
+
+  const iv = payload.subarray(0, ENCRYPTION_IV_BYTES);
+  const authTag = payload.subarray(ENCRYPTION_IV_BYTES, STEALTH_ENVELOPE_OVERHEAD);
+  const ciphertext = payload.subarray(STEALTH_ENVELOPE_OVERHEAD);
+
+  let inner: Buffer;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', dataKey, iv, {
+      authTagLength: ENCRYPTION_TAG_BYTES,
+    });
+    decipher.setAAD(Buffer.from(opaqueKey, 'ascii'));
+    decipher.setAuthTag(authTag);
+    inner = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  } catch {
+    throw new Error(
+      'AES-256-GCM Entschlüsselung fehlgeschlagen: Ungültiger STORAGE_ENCRYPTION_KEY oder beschädigte/manipulierte Datei.'
+    );
+  }
+
+  if (inner.length < 7 || inner[0] !== STEALTH_VERSION) {
+    throw new Error('Nicht unterstützte Stealth-Verschlüsselungsversion.');
+  }
+  const keyLen = inner.readUInt16BE(1);
+  const headerSize = 1 + 2 + keyLen + 4;
+  if (inner.length < headerSize) {
+    throw new Error('Beschädigter verschlüsselter Schlüssel-Header.');
+  }
+  const embeddedKey = inner.subarray(3, 3 + keyLen).toString('utf8');
+  if (expectedLogicalKey !== undefined) {
+    const expectedSafe = normalizeStorageKey(expectedLogicalKey);
+    if (embeddedKey !== expectedSafe) {
+      throw new Error('Schlüssel-Integritätsprüfung fehlgeschlagen (Pfad-Abweichung).');
+    }
+  }
+  const dataLen = inner.readUInt32BE(3 + keyLen);
+  if (headerSize + dataLen > inner.length) {
+    throw new Error('Beschädigte Nutzdatenlänge im verschlüsselten Container.');
+  }
+  return {
+    logicalKey: embeddedKey,
+    data: Buffer.from(inner.subarray(headerSize, headerSize + dataLen)),
+  };
+}
+
+// Legacy v1 encrypt/decrypt helpers (kept exported for backwards compatibility & v1 migration)
 export function encryptStoragePayload(
   plaintext: Buffer,
   key: Buffer,
@@ -1246,7 +1425,6 @@ export function encryptStoragePayload(
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, {
     authTagLength: ENCRYPTION_TAG_BYTES,
   });
-  // Bind object key path as AAD so encrypted files cannot be swapped across keys undetected
   cipher.setAAD(Buffer.from(safeKey, 'utf8'));
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
   const authTag = cipher.getAuthTag();
@@ -1302,7 +1480,14 @@ export class Aes256GcmStorageProvider implements StorageProvider {
   readonly driver: StorageDriverType;
   readonly encrypted = true;
   private readonly inner: StorageProvider;
-  private readonly key: Buffer;
+  private readonly masterKey: Buffer;
+  private readonly pathKey: Buffer;
+  private readonly dataKey: Buffer;
+  private readonly catalogOpaqueKey: string;
+  private catalog: Map<string, VaultCatalogEntry> | null = null;
+  private catalogLoadPromise: Promise<Map<string, VaultCatalogEntry>> | null = null;
+  private catalogPersistPromise: Promise<void> = Promise.resolve();
+  private catalogDirty = false;
 
   constructor(inner: StorageProvider, key: Buffer) {
     if (key.length !== 32) {
@@ -1310,19 +1495,153 @@ export class Aes256GcmStorageProvider implements StorageProvider {
     }
     this.inner = inner;
     this.driver = inner.driver;
-    this.key = key;
+    this.masterKey = key;
+    const derived = deriveVaultKeys(key);
+    this.pathKey = derived.pathKey;
+    this.dataKey = derived.dataKey;
+    this.catalogOpaqueKey = toOpaqueVaultKey(STEALTH_CATALOG_LOGICAL_KEY, this.pathKey);
+  }
+
+  private opaqueKeyFor(logicalKey: string): string {
+    return toOpaqueVaultKey(logicalKey, this.pathKey);
+  }
+
+  private async loadCatalog(): Promise<Map<string, VaultCatalogEntry>> {
+    if (this.catalog) return this.catalog;
+    if (this.catalogLoadPromise) return this.catalogLoadPromise;
+
+    this.catalogLoadPromise = (async () => {
+      const map = new Map<string, VaultCatalogEntry>();
+      try {
+        const raw = await this.inner.getObject(this.catalogOpaqueKey);
+        if (raw) {
+          const dec = decryptStealthPayload(
+            raw,
+            this.dataKey,
+            this.catalogOpaqueKey,
+            STEALTH_CATALOG_LOGICAL_KEY
+          );
+          const parsed = JSON.parse(dec.data.toString('utf8')) as {
+            v?: number;
+            entries?: Record<string, { size?: number; lastModified?: string }>;
+          };
+          if (parsed && parsed.entries && typeof parsed.entries === 'object') {
+            for (const [k, meta] of Object.entries(parsed.entries)) {
+              if (!k || typeof meta !== 'object' || !meta) continue;
+              map.set(k, {
+                size: Number.isFinite(Number(meta.size)) ? Number(meta.size) : 0,
+                lastModified:
+                  typeof meta.lastModified === 'string'
+                    ? meta.lastModified
+                    : new Date().toISOString(),
+              });
+            }
+            this.catalog = map;
+            return map;
+          }
+        }
+      } catch {
+        // Fall through to self-healing rebuild if catalog is missing or unreadable
+      }
+
+      // Self-healing rebuild from existing opaque v2 blobs on remote storage
+      try {
+        const remoteItems = await this.inner.listPrefix('');
+        let recoveredAny = false;
+        for (const item of remoteItems) {
+          if (item.key === this.catalogOpaqueKey) continue;
+          if (!isOpaqueVaultKey(item.key)) continue;
+          try {
+            const rawBlob = await this.inner.getObject(item.key);
+            if (!rawBlob) continue;
+            const dec = decryptStealthPayload(rawBlob, this.dataKey, item.key);
+            if (this.opaqueKeyFor(dec.logicalKey) !== item.key) continue;
+            map.set(dec.logicalKey, {
+              size: dec.data.length,
+              lastModified: item.lastModified || new Date().toISOString(),
+            });
+            recoveredAny = true;
+          } catch {
+            // Skip unrelated objects or blobs encrypted with a different key
+          }
+        }
+        this.catalog = map;
+        if (recoveredAny) {
+          await this.persistCatalogNow(map).catch(() => {});
+        }
+      } catch {
+        this.catalog = map;
+      }
+
+      return this.catalog;
+    })();
+
+    try {
+      return await this.catalogLoadPromise;
+    } finally {
+      this.catalogLoadPromise = null;
+    }
+  }
+
+  private async persistCatalogNow(map: Map<string, VaultCatalogEntry>): Promise<void> {
+    const entries: Record<string, VaultCatalogEntry> = {};
+    for (const [k, v] of map.entries()) {
+      entries[k] = v;
+    }
+    const jsonBuf = Buffer.from(JSON.stringify({ v: 2, entries }), 'utf8');
+    const sealed = encryptStealthPayload(
+      jsonBuf,
+      this.dataKey,
+      STEALTH_CATALOG_LOGICAL_KEY,
+      this.catalogOpaqueKey
+    );
+    await this.inner.putObject(this.catalogOpaqueKey, sealed, 'application/octet-stream');
+  }
+
+  private scheduleCatalogPersist(): Promise<void> {
+    this.catalogDirty = true;
+    this.catalogPersistPromise = this.catalogPersistPromise
+      .catch(() => {})
+      .then(async () => {
+        if (!this.catalogDirty || !this.catalog) return;
+        this.catalogDirty = false;
+        await this.persistCatalogNow(this.catalog);
+      });
+    return this.catalogPersistPromise;
   }
 
   async putObject(key: string, data: Buffer | string, _contentType?: string): Promise<void> {
+    const safeKey = normalizeStorageKey(key);
     const plain = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
-    const sealed = encryptStoragePayload(plain, this.key, key);
-    await this.inner.putObject(key, sealed, 'application/octet-stream');
+    const opaqueKey = this.opaqueKeyFor(safeKey);
+    const sealed = encryptStealthPayload(plain, this.dataKey, safeKey, opaqueKey);
+    await this.inner.putObject(opaqueKey, sealed, 'application/octet-stream');
+
+    if (safeKey !== STEALTH_CATALOG_LOGICAL_KEY) {
+      const cat = await this.loadCatalog();
+      cat.set(safeKey, {
+        size: plain.length,
+        lastModified: new Date().toISOString(),
+      });
+      await this.scheduleCatalogPersist();
+    }
   }
 
   async getObject(key: string): Promise<Buffer | null> {
-    const raw = await this.inner.getObject(key);
-    if (!raw) return null;
-    return decryptStoragePayload(raw, this.key, key);
+    const safeKey = normalizeStorageKey(key);
+    const opaqueKey = this.opaqueKeyFor(safeKey);
+
+    // 1) Primary: read Stealth Vault v2 opaque blob
+    const stealthRaw = await this.inner.getObject(opaqueKey);
+    if (stealthRaw) {
+      const dec = decryptStealthPayload(stealthRaw, this.dataKey, opaqueKey, safeKey);
+      return dec.data;
+    }
+
+    // 2) Transparent backwards-compatible fallback for pre-existing legacy v1 or plaintext remote keys
+    const legacyRaw = await this.inner.getObject(safeKey);
+    if (!legacyRaw) return null;
+    return decryptStoragePayload(legacyRaw, this.masterKey, safeKey);
   }
 
   async getObjectRange(
@@ -1351,18 +1670,31 @@ export class Aes256GcmStorageProvider implements StorageProvider {
   }
 
   async headObject(key: string): Promise<StorageObjectHead | null> {
-    const head = await this.inner.headObject(key);
-    if (!head) return null;
-    const encrypted = await this.isObjectEncrypted(key);
+    const safeKey = normalizeStorageKey(key);
+    const opaqueKey = this.opaqueKeyFor(safeKey);
+    const opaqueHead = await this.inner.headObject(opaqueKey);
+    if (opaqueHead) {
+      const cat = await this.loadCatalog();
+      const cached = cat.get(safeKey);
+      return {
+        ...opaqueHead,
+        size: cached ? cached.size : Math.max(0, opaqueHead.size - STEALTH_ENVELOPE_OVERHEAD),
+      };
+    }
+
+    // Legacy fallback
+    const legacyHead = await this.inner.headObject(safeKey);
+    if (!legacyHead) return null;
+    const isLegacyV1 = await this.isLegacyV1Encrypted(safeKey);
     return {
-      ...head,
-      size: encrypted ? Math.max(0, head.size - ENCRYPTION_HEADER_BYTES) : head.size,
+      ...legacyHead,
+      size: isLegacyV1 ? Math.max(0, legacyHead.size - ENCRYPTION_HEADER_BYTES) : legacyHead.size,
     };
   }
 
-  async isObjectEncrypted(key: string): Promise<boolean> {
+  private async isLegacyV1Encrypted(safeKey: string): Promise<boolean> {
     try {
-      const range = await this.inner.getObjectRange(key, 0, ENCRYPTION_MAGIC.length - 1);
+      const range = await this.inner.getObjectRange(safeKey, 0, ENCRYPTION_MAGIC.length - 1);
       if (!range || range.buffer.length < ENCRYPTION_MAGIC.length) return false;
       return range.buffer.subarray(0, ENCRYPTION_MAGIC.length).equals(ENCRYPTION_MAGIC);
     } catch {
@@ -1370,38 +1702,149 @@ export class Aes256GcmStorageProvider implements StorageProvider {
     }
   }
 
-  async deleteObject(key: string): Promise<void> {
-    await this.inner.deleteObject(key);
+  /**
+   * Returns true only when the object is stored as a Stealth v2 opaque blob (and no legacy
+   * plaintext-path copy remains), so re-sync automatically upgrades legacy v1/plaintext objects.
+   */
+  async isObjectEncrypted(key: string): Promise<boolean> {
+    try {
+      const safeKey = normalizeStorageKey(key);
+      const opaqueHead = await this.inner.headObject(this.opaqueKeyFor(safeKey));
+      if (!opaqueHead) return false;
+      const legacyHead = await this.inner.headObject(safeKey).catch(() => null);
+      return !legacyHead;
+    } catch {
+      return false;
+    }
   }
 
-  async listPrefix(prefix?: string): Promise<StorageEntryInfo[]> {
-    return this.inner.listPrefix(prefix);
+  async deleteObject(key: string): Promise<void> {
+    const safeKey = normalizeStorageKey(key);
+    const opaqueKey = this.opaqueKeyFor(safeKey);
+    await this.inner.deleteObject(opaqueKey);
+    // Also remove any pre-existing legacy plaintext-path object if present
+    await this.inner.deleteObject(safeKey).catch(() => {});
+
+    const cat = await this.loadCatalog();
+    if (cat.delete(safeKey)) {
+      await this.scheduleCatalogPersist();
+    }
+  }
+
+  async listPrefix(prefix = ''): Promise<StorageEntryInfo[]> {
+    const cleanPrefix = normalizeOptionalPrefix(prefix);
+    const cat = await this.loadCatalog();
+    const byKey = new Map<string, StorageEntryInfo>();
+
+    for (const [logicalKey, meta] of cat.entries()) {
+      if (
+        !cleanPrefix ||
+        logicalKey === cleanPrefix ||
+        logicalKey.startsWith(`${cleanPrefix}/`)
+      ) {
+        byKey.set(logicalKey, {
+          key: logicalKey,
+          size: meta.size,
+          lastModified: meta.lastModified,
+        });
+      }
+    }
+
+    // Include any legacy plaintext-path objects not yet migrated so nothing appears missing before sync
+    if (cleanPrefix) {
+      const legacyItems = await this.inner.listPrefix(cleanPrefix).catch(() => []);
+      for (const item of legacyItems) {
+        if (!byKey.has(item.key) && !isOpaqueVaultKey(item.key)) {
+          byKey.set(item.key, item);
+        }
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => a.key.localeCompare(b.key));
   }
 
   async deletePrefix(prefix: string): Promise<number> {
-    return this.inner.deletePrefix(prefix);
+    const cleanPrefix = normalizeOptionalPrefix(prefix);
+    const cat = await this.loadCatalog();
+    const matchingKeys: string[] = [];
+
+    for (const logicalKey of cat.keys()) {
+      if (
+        !cleanPrefix ||
+        logicalKey === cleanPrefix ||
+        logicalKey.startsWith(`${cleanPrefix}/`)
+      ) {
+        matchingKeys.push(logicalKey);
+      }
+    }
+
+    for (const logicalKey of matchingKeys) {
+      await this.inner.deleteObject(this.opaqueKeyFor(logicalKey)).catch(() => {});
+      cat.delete(logicalKey);
+    }
+    if (matchingKeys.length > 0) {
+      await this.scheduleCatalogPersist();
+    }
+
+    // Also clean up any legacy plaintext-path objects under this prefix
+    const legacyRemoved = cleanPrefix
+      ? await this.inner.deletePrefix(cleanPrefix).catch(() => 0)
+      : 0;
+    return matchingKeys.length + legacyRemoved;
+  }
+
+  /**
+   * Removes legacy plaintext-path objects (e.g. `notebooks/...` from before Stealth Vault v2)
+   * without touching any opaque `<2-hex>/<62-hex>` blobs.
+   */
+  async cleanupLegacyPlaintextObjects(): Promise<number> {
+    return this.inner.deletePrefix('notebooks').catch(() => 0);
   }
 
   async testConnection(): Promise<{ ok: boolean; details: string }> {
-    const baseRes = await this.inner.testConnection();
-    const probeKey = `.inkfolio-enc-probe-${crypto.randomBytes(4).toString('hex')}`;
-    const probePlaintext = `inkfolio-aes256-probe-${crypto.randomBytes(8).toString('hex')}`;
-    await this.putObject(probeKey, probePlaintext, 'text/plain');
+    // Use purely opaque Stealth Vault v2 probe — NEVER writes any `.inkfolio-probe` plaintext key!
+    const probeLogicalKey = `__vault_probe_${crypto.randomBytes(8).toString('hex')}__`;
+    const probeOpaqueKey = this.opaqueKeyFor(probeLogicalKey);
+    const probePlaintext = `vault-check-${crypto.randomBytes(12).toString('hex')}`;
+
+    const sealed = encryptStealthPayload(
+      Buffer.from(probePlaintext, 'utf8'),
+      this.dataKey,
+      probeLogicalKey,
+      probeOpaqueKey
+    );
+    await this.inner.putObject(probeOpaqueKey, sealed, 'application/octet-stream');
+
     try {
-      const rawRemote = await this.inner.getObject(probeKey);
-      if (!rawRemote || !isEncryptedEnvelope(rawRemote) || rawRemote.includes(Buffer.from(probePlaintext, 'utf8'))) {
-        throw new Error('AES-256-GCM Verifizierung fehlgeschlagen: Remote-Objekt war nicht verschlüsselt.');
+      const rawRemote = await this.inner.getObject(probeOpaqueKey);
+      if (
+        !rawRemote ||
+        rawRemote.length < 512 + STEALTH_ENVELOPE_OVERHEAD ||
+        isEncryptedEnvelope(rawRemote) ||
+        rawRemote.includes(Buffer.from(probePlaintext, 'utf8')) ||
+        rawRemote.includes(Buffer.from('inkfolio', 'utf8'))
+      ) {
+        throw new Error(
+          'Stealth-Verschlüsselungsverifizierung fehlgeschlagen: Remote-Objekt entsprach nicht dem Tarnformat.'
+        );
       }
-      const decrypted = await this.getObject(probeKey);
-      if (!decrypted || decrypted.toString('utf8') !== probePlaintext) {
+      const decrypted = decryptStealthPayload(
+        rawRemote,
+        this.dataKey,
+        probeOpaqueKey,
+        probeLogicalKey
+      );
+      if (decrypted.data.toString('utf8') !== probePlaintext) {
         throw new Error('AES-256-GCM Entschlüsselungstest fehlgeschlagen.');
       }
     } finally {
-      await this.deleteObject(probeKey).catch(() => {});
+      await this.inner.deleteObject(probeOpaqueKey).catch(() => {});
     }
+
+    const driverLabel = this.driver === 's3' ? 'S3-Speicher' : 'WebDAV-Speicher';
     return {
       ok: true,
-      details: `${baseRes.details} · AES-256-GCM Verschlüsselung aktiv`,
+      details: `${driverLabel} erfolgreich verbunden · AES-256-GCM + Stealth-Tarnung (Pfade, Dateinamen, Typen & Größen verborgen) aktiv`,
     };
   }
 }
