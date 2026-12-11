@@ -254,7 +254,13 @@ export const api = {
 
   updatePage: (
     pageId: string,
-    patch: { title?: string; paperStyle?: PaperStyle; backgroundColor?: string | null }
+    patch: {
+      title?: string;
+      paperStyle?: PaperStyle;
+      backgroundColor?: string | null;
+      inkLayerZIndex?: number | null;
+      inkLayerHidden?: boolean;
+    }
   ) =>
     request<{ page: NotePage }>(`/api/pages/${encodeURIComponent(pageId)}`, {
       method: 'PATCH',
@@ -400,6 +406,7 @@ export const api = {
       locked?: boolean;
       zIndex?: number;
       rotation?: number;
+      hidden?: boolean;
     }
   ) =>
     request<{ attachment: PageAttachment }>(

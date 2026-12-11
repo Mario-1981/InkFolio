@@ -241,10 +241,18 @@ export class RealtimeHub {
 
   public notifyPageUpdated(
     pageId: string,
-    patch: { title?: string; paperStyle?: string; backgroundColor?: string | null }
+    patch: {
+      title?: string;
+      paperStyle?: string;
+      backgroundColor?: string | null;
+      inkLayerZIndex?: number | null;
+      inkLayerHidden?: boolean;
+    }
   ): void {
     this.broadcastToPage(pageId, { type: 'page:updated', pageId, patch });
-    this.broadcastStructureChanged();
+    if (patch.title !== undefined || patch.paperStyle !== undefined || patch.backgroundColor !== undefined) {
+      this.broadcastStructureChanged();
+    }
   }
 
   public notifyAttachmentAdded(pageId: string, attachment: PageAttachment): void {

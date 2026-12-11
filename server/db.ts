@@ -266,6 +266,8 @@ CREATE TABLE IF NOT EXISTS pages (
   title TEXT NOT NULL,
   paper_style TEXT NOT NULL DEFAULT 'ruled',
   background_color TEXT,
+  ink_layer_z_index INTEGER,
+  ink_layer_hidden INTEGER NOT NULL DEFAULT 0,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
@@ -287,6 +289,7 @@ CREATE TABLE IF NOT EXISTS page_blocks (
   locked INTEGER NOT NULL DEFAULT 0,
   z_index INTEGER NOT NULL DEFAULT 1,
   rotation REAL NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
 );
@@ -370,6 +373,7 @@ CREATE TABLE IF NOT EXISTS page_attachments (
   locked INTEGER NOT NULL DEFAULT 0,
   z_index INTEGER NOT NULL DEFAULT 1,
   rotation REAL NOT NULL DEFAULT 0,
+  hidden INTEGER NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
@@ -509,6 +513,8 @@ const MARIADB_SCHEMA_STATEMENTS = [
     title VARCHAR(255) NOT NULL,
     paper_style VARCHAR(32) NOT NULL DEFAULT 'ruled',
     background_color VARCHAR(32) NULL,
+    ink_layer_z_index INT NULL,
+    ink_layer_hidden TINYINT(1) NOT NULL DEFAULT 0,
     sort_order INT NOT NULL DEFAULT 0,
     created_at VARCHAR(64) NOT NULL,
     updated_at VARCHAR(64) NOT NULL,
@@ -531,6 +537,7 @@ const MARIADB_SCHEMA_STATEMENTS = [
     locked TINYINT(1) NOT NULL DEFAULT 0,
     z_index INT NOT NULL DEFAULT 1,
     rotation DOUBLE NOT NULL DEFAULT 0,
+    hidden TINYINT(1) NOT NULL DEFAULT 0,
     updated_at VARCHAR(64) NOT NULL,
     INDEX idx_blocks_page (page_id),
     CONSTRAINT fk_block_page FOREIGN KEY (page_id) REFERENCES pages(id) ON DELETE CASCADE
@@ -618,6 +625,7 @@ const MARIADB_SCHEMA_STATEMENTS = [
     locked TINYINT(1) NOT NULL DEFAULT 0,
     z_index INT NOT NULL DEFAULT 1,
     rotation DOUBLE NOT NULL DEFAULT 0,
+    hidden TINYINT(1) NOT NULL DEFAULT 0,
     created_by VARCHAR(64) NOT NULL,
     created_at VARCHAR(64) NOT NULL,
     INDEX idx_attachments_page (page_id),
@@ -702,6 +710,8 @@ class SqliteAdapter implements DatabaseAdapter {
     this.ensureColumn('sections', 'deleted_at', 'TEXT');
     this.ensureColumn('sections', 'deleted_by', 'TEXT');
     this.ensureColumn('pages', 'background_color', 'TEXT');
+    this.ensureColumn('pages', 'ink_layer_z_index', 'INTEGER');
+    this.ensureColumn('pages', 'ink_layer_hidden', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('pages', 'deleted_at', 'TEXT');
     this.ensureColumn('pages', 'deleted_by', 'TEXT');
     this.ensureColumn('page_blocks', 'bg_color', 'TEXT');
@@ -709,11 +719,13 @@ class SqliteAdapter implements DatabaseAdapter {
     this.ensureColumn('page_blocks', 'locked', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('page_blocks', 'z_index', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('page_blocks', 'rotation', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('page_blocks', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('page_attachments', 'bg_color', 'TEXT');
     this.ensureColumn('page_attachments', 'bg_opacity', 'REAL NOT NULL DEFAULT 95');
     this.ensureColumn('page_attachments', 'locked', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('page_attachments', 'z_index', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('page_attachments', 'rotation', 'REAL NOT NULL DEFAULT 0');
+    this.ensureColumn('page_attachments', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -802,6 +814,8 @@ class MariaDbAdapter implements DatabaseAdapter {
         'ALTER TABLE sections ADD COLUMN deleted_at VARCHAR(64) NULL',
         'ALTER TABLE sections ADD COLUMN deleted_by VARCHAR(64) NULL',
         'ALTER TABLE pages ADD COLUMN background_color VARCHAR(32) NULL',
+        'ALTER TABLE pages ADD COLUMN ink_layer_z_index INT NULL',
+        'ALTER TABLE pages ADD COLUMN ink_layer_hidden TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE pages ADD COLUMN deleted_at VARCHAR(64) NULL',
         'ALTER TABLE pages ADD COLUMN deleted_by VARCHAR(64) NULL',
         'ALTER TABLE page_blocks ADD COLUMN bg_color VARCHAR(32) NULL',
@@ -809,11 +823,13 @@ class MariaDbAdapter implements DatabaseAdapter {
         'ALTER TABLE page_blocks ADD COLUMN locked TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE page_blocks ADD COLUMN z_index INT NOT NULL DEFAULT 1',
         'ALTER TABLE page_blocks ADD COLUMN rotation DOUBLE NOT NULL DEFAULT 0',
+        'ALTER TABLE page_blocks ADD COLUMN hidden TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE page_attachments ADD COLUMN bg_color VARCHAR(32) NULL',
         'ALTER TABLE page_attachments ADD COLUMN bg_opacity DOUBLE NOT NULL DEFAULT 95',
         'ALTER TABLE page_attachments ADD COLUMN locked TINYINT(1) NOT NULL DEFAULT 0',
         'ALTER TABLE page_attachments ADD COLUMN z_index INT NOT NULL DEFAULT 1',
         'ALTER TABLE page_attachments ADD COLUMN rotation DOUBLE NOT NULL DEFAULT 0',
+        'ALTER TABLE page_attachments ADD COLUMN hidden TINYINT(1) NOT NULL DEFAULT 0',
       ];
       for (const alter of alterStatements) {
         try {
@@ -1737,6 +1753,8 @@ export async function listPages(sectionId: string): Promise<NotePage[]> {
     title: string;
     paper_style: PaperStyle;
     background_color?: string | null;
+    ink_layer_z_index?: number | null;
+    ink_layer_hidden?: number | boolean | null;
     sort_order: number;
     created_at: string;
     updated_at: string;
@@ -1754,6 +1772,13 @@ export async function listPages(sectionId: string): Promise<NotePage[]> {
     title: r.title,
     paperStyle: r.paper_style,
     backgroundColor: r.background_color ?? null,
+    inkLayerZIndex:
+      r.ink_layer_z_index !== undefined &&
+      r.ink_layer_z_index !== null &&
+      Number.isFinite(Number(r.ink_layer_z_index))
+        ? Math.max(1, Math.round(Number(r.ink_layer_z_index)))
+        : null,
+    inkLayerHidden: Boolean(r.ink_layer_hidden),
     sortOrder: r.sort_order,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -1856,6 +1881,8 @@ export async function getPageById(pageId: string): Promise<(NotePage & { noteboo
     title: string;
     paper_style: PaperStyle;
     background_color?: string | null;
+    ink_layer_z_index?: number | null;
+    ink_layer_hidden?: number | boolean | null;
     sort_order: number;
     created_at: string;
     updated_at: string;
@@ -1874,6 +1901,13 @@ export async function getPageById(pageId: string): Promise<(NotePage & { noteboo
     title: r.title,
     paperStyle: r.paper_style,
     backgroundColor: r.background_color ?? null,
+    inkLayerZIndex:
+      r.ink_layer_z_index !== undefined &&
+      r.ink_layer_z_index !== null &&
+      Number.isFinite(Number(r.ink_layer_z_index))
+        ? Math.max(1, Math.round(Number(r.ink_layer_z_index)))
+        : null,
+    inkLayerHidden: Boolean(r.ink_layer_hidden),
     sortOrder: r.sort_order,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -1900,7 +1934,7 @@ export async function createPage(
   const backgroundColor = nbRow?.background_color ?? null;
   const sortOrder = Number(maxRow?.m ?? -1) + 1;
   await activeAdapter.execute(
-    'INSERT INTO pages (id, section_id, title, paper_style, background_color, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO pages (id, section_id, title, paper_style, background_color, ink_layer_z_index, ink_layer_hidden, sort_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, NULL, 0, ?, ?, ?)',
     [id, sectionId, title.trim() || 'Unbenannte Seite', paperStyle, backgroundColor, sortOrder, now, now]
   );
   await syncPageToStorage(id).catch(() => {});
@@ -1910,6 +1944,8 @@ export async function createPage(
     title: title.trim() || 'Unbenannte Seite',
     paperStyle,
     backgroundColor,
+    inkLayerZIndex: null,
+    inkLayerHidden: false,
     sortOrder,
     createdAt: now,
     updatedAt: now,
@@ -1918,7 +1954,13 @@ export async function createPage(
 
 export async function updatePage(
   id: string,
-  patch: { title?: string; paperStyle?: PaperStyle; backgroundColor?: string | null }
+  patch: {
+    title?: string;
+    paperStyle?: PaperStyle;
+    backgroundColor?: string | null;
+    inkLayerZIndex?: number | null;
+    inkLayerHidden?: boolean;
+  }
 ): Promise<NotePage | undefined> {
   const existing = await getPageById(id);
   if (!existing) return undefined;
@@ -1927,12 +1969,28 @@ export async function updatePage(
   const paperStyle = patch.paperStyle !== undefined ? patch.paperStyle : existing.paperStyle;
   const backgroundColor =
     patch.backgroundColor !== undefined ? patch.backgroundColor : (existing.backgroundColor ?? null);
+  const inkLayerZIndex =
+    patch.inkLayerZIndex !== undefined
+      ? patch.inkLayerZIndex === null
+        ? null
+        : Math.max(1, Math.min(10000, Math.round(patch.inkLayerZIndex)))
+      : (existing.inkLayerZIndex ?? null);
+  const inkLayerHidden =
+    patch.inkLayerHidden !== undefined ? Boolean(patch.inkLayerHidden) : Boolean(existing.inkLayerHidden);
   await activeAdapter.execute(
-    'UPDATE pages SET title = ?, paper_style = ?, background_color = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
-    [title, paperStyle, backgroundColor, now, id]
+    'UPDATE pages SET title = ?, paper_style = ?, background_color = ?, ink_layer_z_index = ?, ink_layer_hidden = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL',
+    [title, paperStyle, backgroundColor, inkLayerZIndex, inkLayerHidden ? 1 : 0, now, id]
   );
   await syncPageToStorage(id).catch(() => {});
-  return { ...existing, title, paperStyle, backgroundColor, updatedAt: now };
+  return {
+    ...existing,
+    title,
+    paperStyle,
+    backgroundColor,
+    inkLayerZIndex,
+    inkLayerHidden,
+    updatedAt: now,
+  };
 }
 
 export async function softDeletePage(id: string, deletedBy: string): Promise<boolean> {
@@ -1978,6 +2036,7 @@ async function listPageBlocksFromDb(pageId: string): Promise<TextBlock[]> {
     locked?: number | boolean | null;
     z_index?: number | null;
     rotation?: number | null;
+    hidden?: number | boolean | null;
     updated_at: string;
   }>('SELECT * FROM page_blocks WHERE page_id = ? ORDER BY z_index ASC, y ASC, x ASC', [pageId]);
   return rows.map((r) => ({
@@ -2002,6 +2061,7 @@ async function listPageBlocksFromDb(pageId: string): Promise<TextBlock[]> {
         : 1,
     rotation:
       r.rotation !== undefined && r.rotation !== null ? normalizeRotationValue(r.rotation) : 0,
+    hidden: Boolean(r.hidden),
     updatedAt: r.updated_at,
   }));
 }
@@ -2057,7 +2117,8 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
     id: string;
     z_index?: number | null;
     rotation?: number | null;
-  }>('SELECT id, z_index, rotation FROM page_blocks WHERE id = ?', [block.id]);
+    hidden?: number | boolean | null;
+  }>('SELECT id, z_index, rotation, hidden FROM page_blocks WHERE id = ?', [block.id]);
   const zIndex =
     typeof block.zIndex === 'number' && Number.isFinite(block.zIndex)
       ? Math.max(1, Math.min(10000, Math.round(block.zIndex)))
@@ -2070,9 +2131,15 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
       : existing && existing.rotation !== undefined && existing.rotation !== null
         ? normalizeRotationValue(existing.rotation)
         : 0;
+  const hidden =
+    block.hidden !== undefined
+      ? Boolean(block.hidden)
+      : existing
+        ? Boolean(existing.hidden)
+        : false;
   if (existing) {
     await activeAdapter.execute(
-      'UPDATE page_blocks SET x = ?, y = ?, width = ?, content = ?, block_type = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ?, updated_at = ? WHERE id = ? AND page_id = ?',
+      'UPDATE page_blocks SET x = ?, y = ?, width = ?, content = ?, block_type = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ?, hidden = ?, updated_at = ? WHERE id = ? AND page_id = ?',
       [
         block.x,
         block.y,
@@ -2084,6 +2151,7 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
         locked ? 1 : 0,
         zIndex,
         rotation,
+        hidden ? 1 : 0,
         updatedAt,
         block.id,
         block.pageId,
@@ -2091,7 +2159,7 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
     );
   } else {
     await activeAdapter.execute(
-      'INSERT INTO page_blocks (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO page_blocks (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, hidden, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         block.id,
         block.pageId,
@@ -2105,13 +2173,14 @@ export async function upsertPageBlock(block: TextBlock): Promise<TextBlock> {
         locked ? 1 : 0,
         zIndex,
         rotation,
+        hidden ? 1 : 0,
         updatedAt,
       ]
     );
   }
   await activeAdapter.execute('UPDATE pages SET updated_at = ? WHERE id = ?', [updatedAt, block.pageId]);
   await syncPageBlocksToStorage(block.pageId).catch(() => {});
-  return { ...block, bgColor, bgOpacity, locked, zIndex, rotation, updatedAt };
+  return { ...block, bgColor, bgOpacity, locked, zIndex, rotation, hidden, updatedAt };
 }
 
 export async function deletePageBlock(pageId: string, blockId: string): Promise<void> {
@@ -2913,6 +2982,7 @@ export interface StoredAttachmentRow {
   locked?: number | boolean | null;
   z_index?: number | null;
   rotation?: number | null;
+  hidden?: number | boolean | null;
   created_by: string;
   created_at: string;
 }
@@ -2961,6 +3031,7 @@ export async function createPageAttachment(input: {
   locked?: boolean;
   zIndex?: number;
   rotation?: number;
+  hidden?: boolean;
   createdBy: string;
 }): Promise<StoredAttachmentRow> {
   const createdAt = nowIso();
@@ -2978,10 +3049,11 @@ export async function createPageAttachment(input: {
     typeof input.rotation === 'number' && Number.isFinite(input.rotation)
       ? normalizeRotationValue(input.rotation)
       : 0;
+  const hidden = Boolean(input.hidden);
   await activeAdapter.execute(
     `INSERT INTO page_attachments
-     (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, hidden, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       input.id,
       input.pageId,
@@ -2999,6 +3071,7 @@ export async function createPageAttachment(input: {
       locked ? 1 : 0,
       zIndex,
       rotation,
+      hidden ? 1 : 0,
       input.createdBy,
       createdAt,
     ]
@@ -3021,6 +3094,7 @@ export async function createPageAttachment(input: {
     locked: locked ? 1 : 0,
     z_index: zIndex,
     rotation,
+    hidden: hidden ? 1 : 0,
     created_by: input.createdBy,
     created_at: createdAt,
   };
@@ -3039,6 +3113,7 @@ export async function updatePageAttachmentLayout(
     locked?: boolean;
     zIndex?: number;
     rotation?: number;
+    hidden?: boolean;
   }
 ): Promise<StoredAttachmentRow | undefined> {
   const existing = await activeAdapter.queryOne<StoredAttachmentRow>(
@@ -3070,8 +3145,9 @@ export async function updatePageAttachmentLayout(
       : existing.rotation !== undefined && existing.rotation !== null
         ? normalizeRotationValue(existing.rotation)
         : 0;
+  const nextHidden = patch.hidden !== undefined ? Boolean(patch.hidden) : Boolean(existing.hidden);
   await activeAdapter.execute(
-    'UPDATE page_attachments SET x = ?, y = ?, width = ?, height = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ? WHERE id = ? AND page_id = ?',
+    'UPDATE page_attachments SET x = ?, y = ?, width = ?, height = ?, bg_color = ?, bg_opacity = ?, locked = ?, z_index = ?, rotation = ?, hidden = ? WHERE id = ? AND page_id = ?',
     [
       nextX,
       nextY,
@@ -3082,6 +3158,7 @@ export async function updatePageAttachmentLayout(
       nextLocked ? 1 : 0,
       nextZIndex,
       nextRotation,
+      nextHidden ? 1 : 0,
       attachmentId,
       pageId,
     ]
@@ -3136,6 +3213,7 @@ export function mapAttachmentRow(
         : 1,
     rotation:
       row.rotation !== undefined && row.rotation !== null ? normalizeRotationValue(row.rotation) : 0,
+    hidden: Boolean(row.hidden),
     mediaUrl: `/api/attachments/${encodeURIComponent(row.id)}/file${qs}`,
     downloadUrl: `/api/attachments/${encodeURIComponent(row.id)}/file${qs}&download=1`,
     createdBy: row.created_by,
@@ -3618,6 +3696,7 @@ interface SnapshotBlock {
   locked: boolean;
   zIndex: number;
   rotation?: number;
+  hidden?: boolean;
   updatedAt: string;
 }
 
@@ -3648,6 +3727,7 @@ interface SnapshotAttachment {
   locked: boolean;
   zIndex: number;
   rotation?: number;
+  hidden?: boolean;
   createdBy: string;
   createdAt: string;
 }
@@ -3657,6 +3737,8 @@ interface SnapshotPage {
   title: string;
   paperStyle: PaperStyle;
   backgroundColor: string | null;
+  inkLayerZIndex?: number | null;
+  inkLayerHidden?: boolean;
   sortOrder: number;
   blocks: SnapshotBlock[];
   strokes: SnapshotStroke[];
@@ -3800,6 +3882,8 @@ function normalizePageForFingerprint(pg: SnapshotPage): unknown {
     title: pg.title,
     paperStyle: pg.paperStyle,
     backgroundColor: pg.backgroundColor ?? null,
+    inkLayerZIndex: pg.inkLayerZIndex ?? null,
+    inkLayerHidden: Boolean(pg.inkLayerHidden),
     sortOrder: pg.sortOrder,
     blocks: pg.blocks.map((b) => ({
       id: b.id,
@@ -3813,6 +3897,7 @@ function normalizePageForFingerprint(pg: SnapshotPage): unknown {
       locked: Boolean(b.locked),
       zIndex: b.zIndex,
       rotation: normalizeRotationValue(b.rotation ?? 0),
+      hidden: Boolean(b.hidden),
     })),
     strokes: pg.strokes.map((s) => ({
       id: s.id,
@@ -3838,6 +3923,7 @@ function normalizePageForFingerprint(pg: SnapshotPage): unknown {
       locked: Boolean(a.locked),
       zIndex: a.zIndex,
       rotation: normalizeRotationValue(a.rotation ?? 0),
+      hidden: Boolean(a.hidden),
     })),
   };
 }
@@ -3921,6 +4007,8 @@ async function captureNotebookSnapshotPayload(
         title: pg.title,
         paperStyle: pg.paperStyle,
         backgroundColor: pg.backgroundColor ?? null,
+        inkLayerZIndex: pg.inkLayerZIndex ?? null,
+        inkLayerHidden: Boolean(pg.inkLayerHidden),
         sortOrder: pg.sortOrder,
         blocks: blocks.map((b) => ({
           id: b.id,
@@ -3934,6 +4022,7 @@ async function captureNotebookSnapshotPayload(
           locked: Boolean(b.locked),
           zIndex: b.zIndex ?? 1,
           rotation: normalizeRotationValue(b.rotation ?? 0),
+          hidden: Boolean(b.hidden),
           updatedAt: b.updatedAt,
         })),
         strokes: strokes.map((s) => ({
@@ -3962,6 +4051,7 @@ async function captureNotebookSnapshotPayload(
           locked: Boolean(a.locked),
           zIndex: a.z_index !== undefined && a.z_index !== null ? Math.max(1, Math.round(Number(a.z_index))) : 1,
           rotation: a.rotation !== undefined && a.rotation !== null ? normalizeRotationValue(a.rotation) : 0,
+          hidden: Boolean(a.hidden),
           createdBy: a.created_by,
           createdAt: a.created_at,
         })),
@@ -4282,8 +4372,8 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
   for (const b of pg.blocks) {
     await activeAdapter.execute(
       `INSERT INTO page_blocks
-         (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, page_id, x, y, width, content, block_type, bg_color, bg_opacity, locked, z_index, rotation, hidden, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         b.id,
         pageId,
@@ -4297,6 +4387,7 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
         b.locked ? 1 : 0,
         Number.isFinite(b.zIndex) ? Math.max(1, Math.round(b.zIndex)) : 1,
         normalizeRotationValue(b.rotation ?? 0),
+        b.hidden ? 1 : 0,
         b.updatedAt || nowIso(),
       ]
     );
@@ -4346,8 +4437,8 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
 
     await activeAdapter.execute(
       `INSERT INTO page_attachments
-         (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, page_id, filename, stored_name, mime_type, size_bytes, kind, x, y, width, height, bg_color, bg_opacity, locked, z_index, rotation, hidden, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         a.id,
         pageId,
@@ -4365,6 +4456,7 @@ async function restorePageContents(pageId: string, pg: SnapshotPage): Promise<vo
         a.locked ? 1 : 0,
         Number.isFinite(a.zIndex) ? Math.max(1, Math.round(a.zIndex)) : 1,
         normalizeRotationValue(a.rotation ?? 0),
+        a.hidden ? 1 : 0,
         a.createdBy || 'system',
         a.createdAt || nowIso(),
       ]
@@ -4476,7 +4568,7 @@ export async function restoreNotebookVersion(
     if (existingPage && existingPage.notebook_id === notebookId) {
       await activeAdapter.execute(
         `UPDATE pages
-         SET section_id = ?, title = ?, paper_style = ?, background_color = ?, sort_order = ?,
+         SET section_id = ?, title = ?, paper_style = ?, background_color = ?, ink_layer_z_index = ?, ink_layer_hidden = ?, sort_order = ?,
              deleted_at = NULL, deleted_by = NULL, updated_at = ?
          WHERE id = ?`,
         [
@@ -4484,6 +4576,8 @@ export async function restoreNotebookVersion(
           matchedPage.title,
           matchedPage.paperStyle,
           matchedPage.backgroundColor ?? null,
+          matchedPage.inkLayerZIndex ?? null,
+          matchedPage.inkLayerHidden ? 1 : 0,
           matchedPage.sortOrder,
           now,
           finalPageId,
@@ -4494,14 +4588,16 @@ export async function restoreNotebookVersion(
         finalPageId = generateId('pg');
       }
       await activeAdapter.execute(
-        `INSERT INTO pages (id, section_id, title, paper_style, background_color, sort_order, created_at, updated_at, deleted_at, deleted_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        `INSERT INTO pages (id, section_id, title, paper_style, background_color, ink_layer_z_index, ink_layer_hidden, sort_order, created_at, updated_at, deleted_at, deleted_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
         [
           finalPageId,
           targetSectionId,
           matchedPage.title,
           matchedPage.paperStyle,
           matchedPage.backgroundColor ?? null,
+          matchedPage.inkLayerZIndex ?? null,
+          matchedPage.inkLayerHidden ? 1 : 0,
           matchedPage.sortOrder,
           now,
           now,
@@ -4582,7 +4678,7 @@ export async function restoreNotebookVersion(
       if (existingPage && existingPage.notebook_id === notebookId) {
         await activeAdapter.execute(
           `UPDATE pages
-           SET section_id = ?, title = ?, paper_style = ?, background_color = ?, sort_order = ?,
+           SET section_id = ?, title = ?, paper_style = ?, background_color = ?, ink_layer_z_index = ?, ink_layer_hidden = ?, sort_order = ?,
                deleted_at = NULL, deleted_by = NULL, updated_at = ?
            WHERE id = ?`,
           [
@@ -4590,6 +4686,8 @@ export async function restoreNotebookVersion(
             pg.title,
             pg.paperStyle,
             pg.backgroundColor ?? null,
+            pg.inkLayerZIndex ?? null,
+            pg.inkLayerHidden ? 1 : 0,
             pg.sortOrder,
             now,
             finalPageId,
@@ -4600,14 +4698,16 @@ export async function restoreNotebookVersion(
           finalPageId = generateId('pg');
         }
         await activeAdapter.execute(
-          `INSERT INTO pages (id, section_id, title, paper_style, background_color, sort_order, created_at, updated_at, deleted_at, deleted_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+          `INSERT INTO pages (id, section_id, title, paper_style, background_color, ink_layer_z_index, ink_layer_hidden, sort_order, created_at, updated_at, deleted_at, deleted_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
           [
             finalPageId,
             finalSecId,
             pg.title,
             pg.paperStyle,
             pg.backgroundColor ?? null,
+            pg.inkLayerZIndex ?? null,
+            pg.inkLayerHidden ? 1 : 0,
             pg.sortOrder,
             now,
             now,
@@ -4839,6 +4939,8 @@ export async function syncPageToStorage(
     title: string;
     paper_style: PaperStyle;
     background_color: string | null;
+    ink_layer_z_index?: number | null;
+    ink_layer_hidden?: number | boolean | null;
     sort_order: number;
     created_at: string;
     updated_at: string;
@@ -4864,6 +4966,11 @@ export async function syncPageToStorage(
     title: row.title,
     paperStyle: row.paper_style,
     backgroundColor: row.background_color ?? null,
+    inkLayerZIndex:
+      row.ink_layer_z_index !== undefined && row.ink_layer_z_index !== null
+        ? Number(row.ink_layer_z_index)
+        : null,
+    inkLayerHidden: Boolean(row.ink_layer_hidden),
     sortOrder: Number(row.sort_order),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

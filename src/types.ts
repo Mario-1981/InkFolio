@@ -58,6 +58,8 @@ export interface NotePage {
   title: string;
   paperStyle: PaperStyle;
   backgroundColor?: string | null;
+  inkLayerZIndex?: number | null;
+  inkLayerHidden?: boolean;
   sortOrder: number;
   isSharedWithMe?: boolean;
   isSharedByMe?: boolean;
@@ -82,6 +84,7 @@ export interface TextBlock {
   locked?: boolean;
   zIndex?: number;
   rotation?: number;
+  hidden?: boolean;
   updatedAt: string;
 }
 
@@ -165,6 +168,7 @@ export interface PageAttachment {
   locked?: boolean;
   zIndex?: number;
   rotation?: number;
+  hidden?: boolean;
   mediaUrl: string;
   downloadUrl: string;
   createdBy: string;

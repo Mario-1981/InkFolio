@@ -17,6 +17,8 @@ interface RealtimeHandlers {
     title?: string;
     paperStyle?: PaperStyle;
     backgroundColor?: string | null;
+    inkLayerZIndex?: number | null;
+    inkLayerHidden?: boolean;
   }) => void;
   onStructureChanged: () => void;
   onReconnected: () => void;
@@ -176,7 +178,13 @@ export function useRealtimeSync(
 
         if (msg.type === 'page:updated' && msg.pageId === activePageRef.current && msg.patch) {
           handlersRef.current.onPageUpdated(
-            msg.patch as { title?: string; paperStyle?: PaperStyle; backgroundColor?: string | null }
+            msg.patch as {
+              title?: string;
+              paperStyle?: PaperStyle;
+              backgroundColor?: string | null;
+              inkLayerZIndex?: number | null;
+              inkLayerHidden?: boolean;
+            }
           );
           return;
         }

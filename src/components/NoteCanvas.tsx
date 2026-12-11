@@ -72,9 +72,14 @@ import {
   type TextBlock,
 } from '../types.ts';
 import { inkWasmEngine } from '../engine/inkWasm.ts';
-import { getInitialOsmMapData, serializeOsmMapContent } from '../lib/osmMap.ts';
+import {
+  getInitialOsmMapData,
+  parseOsmMapContent,
+  serializeOsmMapContent,
+} from '../lib/osmMap.ts';
 import { OsmMapBlock } from './OsmMapBlock.tsx';
 import { CameraCaptureModal } from './CameraCaptureModal.tsx';
+import { LayersPanel, type CanvasLayerDescriptor } from './LayersPanel.tsx';
 import { InkSurfaceRenderer, type CameraTransform, type GraphicsBackend } from '../engine/webGpuRenderer.ts';
 import {
   TEXT_FONTS,
@@ -268,6 +273,8 @@ interface NoteCanvasProps {
     title?: string;
     paperStyle?: PaperStyle;
     backgroundColor?: string | null;
+    inkLayerZIndex?: number | null;
+    inkLayerHidden?: boolean;
   }) => void;
   onApplyNotebookBackground?: (backgroundColor: string | null) => void;
   onUpsertBlock: (block: Omit<TextBlock, 'updatedAt'>) => void;
@@ -292,6 +299,7 @@ interface NoteCanvasProps {
       locked?: boolean;
       zIndex?: number;
       rotation?: number;
+      hidden?: boolean;
     }
   ) => void;
   onDeleteAttachment?: (attId: string) => void;
@@ -448,6 +456,71 @@ function segmentIntersectsRect(
   return t0 <= t1;
 }
 
+function extractBlockLayerMeta(block: TextBlock): { title: string; subtitle: string } {
+  const truncate = (text: string, fallback: string) => {
+    const clean = text.replace(/\s+/g, ' ').trim();
+    if (!clean) return fallback;
+    return clean.length > 36 ? `${clean.slice(0, 35)}…` : clean;
+  };
+
+  if (block.blockType === 'map') {
+    const mapData = parseOsmMapContent(block.content);
+    return {
+      title: truncate(mapData.label, 'Kartenansicht'),
+      subtitle: 'Karte (OpenStreetMap)',
+    };
+  }
+  if (block.blockType === 'checklist') {
+    const lines = block.content
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const doneCount = lines.filter((l) => /^\[[xX]\]/.test(l)).length;
+    const firstLabel = (lines[0] || '').replace(/^\[[ xX]\]\s*/, '');
+    return {
+      title: truncate(firstLabel, 'Checkliste'),
+      subtitle:
+        lines.length > 0
+          ? `Checkliste · ${doneCount}/${lines.length} erledigt`
+          : 'Checkliste',
+    };
+  }
+  if (block.blockType === 'code') {
+    const firstLine = block.content
+      .split('\n')
+      .map((l) => l.trim())
+      .find(Boolean);
+    return {
+      title: truncate(firstLine || '', 'Codeblock'),
+      subtitle: 'Codeblock',
+    };
+  }
+  if (block.blockType === 'markdown') {
+    const firstLine = block.content
+      .split('\n')
+      .map((l) => l.replace(/^#+\s*/, '').replace(/^[-*+]\s*(\[[ xX]\]\s*)?/, '').trim())
+      .find(Boolean);
+    return {
+      title: truncate(firstLine || '', 'Markdown'),
+      subtitle: 'Markdown',
+    };
+  }
+  // Rich-text note: strip HTML tags safely for plain preview
+  const stripped = block.content
+    .replace(/<br\s*\/?>/gi, ' ')
+    .replace(/<\/(p|div|li|h[1-6])>/gi, ' ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"');
+  return {
+    title: truncate(stripped, 'Textfeld'),
+    subtitle: 'Textfeld',
+  };
+}
+
 export function NoteCanvas({
   page,
   blocks,
@@ -514,7 +587,21 @@ export function NoteCanvas({
   const [dragOverFiles, setDragOverFiles] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [autoLocateMapBlockId, setAutoLocateMapBlockId] = useState<string | null>(null);
+  const [layersPanelOpen, setLayersPanelOpen] = useState(false);
+  const [localVisibilityOverrides, setLocalVisibilityOverrides] = useState<Record<string, boolean>>({});
   const ribbonRef = useRef<HTMLDivElement | null>(null);
+
+  const isLayerHidden = useCallback(
+    (key: string, persistedHidden?: boolean) => {
+      if (!canEdit && key in localVisibilityOverrides) {
+        return localVisibilityOverrides[key];
+      }
+      return Boolean(persistedHidden);
+    },
+    [canEdit, localVisibilityOverrides]
+  );
+
+  const isInkHidden = isLayerHidden('ink', page.inkLayerHidden);
 
   const updateEraserSize = useCallback((next: number) => {
     const clamped = Math.max(4, Math.min(64, Math.round(next)));
@@ -600,6 +687,7 @@ export function NoteCanvas({
     setUndoStack([]);
     setRedoStack([]);
     setSelectedWindowKey(null);
+    setLocalVisibilityOverrides({});
     precisionEraseSessionRef.current = null;
   }, [page.id]);
 
@@ -659,6 +747,7 @@ export function NoteCanvas({
       const container = containerRef.current;
       if (!renderer || !container) return;
       const rect = container.getBoundingClientRect();
+      const hideInkNow = isInkHidden && !activeStrokeRef.current;
       const visibleStrokes = precisionEraseSessionRef.current
         ? precisionEraseSessionRef.current.workingStrokes
         : strokes;
@@ -669,14 +758,14 @@ export function NoteCanvas({
         camera,
         paperStyle: page.paperStyle,
         darkMode,
-        strokes: visibleStrokes,
-        activeStroke: activeStrokeRef.current,
-        remotePreviews: Object.values(remotePreviews),
-        selectedStrokeIds,
-        lassoPath: lassoPathRef.current,
+        strokes: hideInkNow ? [] : visibleStrokes,
+        activeStroke: hideInkNow ? null : activeStrokeRef.current,
+        remotePreviews: hideInkNow ? [] : Object.values(remotePreviews),
+        selectedStrokeIds: hideInkNow ? new Set<string>() : selectedStrokeIds,
+        lassoPath: hideInkNow ? null : lassoPathRef.current,
       });
     });
-  }, [camera, darkMode, page.paperStyle, remotePreviews, selectedStrokeIds, strokes]);
+  }, [camera, darkMode, isInkHidden, page.paperStyle, remotePreviews, selectedStrokeIds, strokes]);
 
   useEffect(() => {
     scheduleRender();
@@ -905,10 +994,8 @@ export function NoteCanvas({
   }, [applyStrokeReplacement, scheduleRender]);
 
   // Pointer Events for Stylus / Touch / Mouse Handwriting + Two-Finger Pinch/Pan
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.setPointerCapture(e.pointerId);
+  const handlePointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
 
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -973,6 +1060,7 @@ export function NoteCanvas({
     }
 
     if (tool === 'precision_eraser') {
+      if (isInkHidden) return;
       const rect = containerRef.current?.getBoundingClientRect();
       if (rect) {
         setEraserCursorPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
@@ -991,6 +1079,7 @@ export function NoteCanvas({
     }
 
     if (tool === 'eraser') {
+      if (isInkHidden) return;
       erasedThisGestureRef.current.clear();
       erasedStrokesThisGestureRef.current = [];
       const hitStrokes = strokes.filter((s) =>
@@ -1007,6 +1096,7 @@ export function NoteCanvas({
     }
 
     if (tool === 'lasso') {
+      if (isInkHidden) return;
       rectSelectStartRef.current = null;
       lassoPathRef.current = [{ x: world.x, y: world.y }];
       setSelectedStrokeIds(new Set());
@@ -1015,6 +1105,7 @@ export function NoteCanvas({
     }
 
     if (tool === 'rect_select') {
+      if (isInkHidden) return;
       rectSelectStartRef.current = { x: world.x, y: world.y };
       lassoPathRef.current = [{ x: world.x, y: world.y }];
       setSelectedStrokeIds(new Set());
@@ -1023,6 +1114,10 @@ export function NoteCanvas({
     }
 
     if (isInkDrawTool(tool)) {
+      // Automatically reveal the handwriting layer when drawing on it
+      if (isInkHidden) {
+        onUpdatePage({ inkLayerHidden: false });
+      }
       const pressure = e.pointerType === 'pen' ? Math.max(0.1, e.pressure || 0.5) : 0.6;
       const stroke: InkStroke = {
         id: createClientId('str'),
@@ -1041,7 +1136,7 @@ export function NoteCanvas({
     }
   };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLElement>) => {
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
@@ -1204,7 +1299,7 @@ export function NoteCanvas({
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLElement>) => {
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
       pinchStartRef.current = null;
@@ -1391,54 +1486,70 @@ export function NoteCanvas({
     );
   };
 
-  const orderedWindows = [
+  type OrderedLayerEntry = {
+    key: string;
+    kind: 'ink' | 'block' | 'attachment';
+    id: string;
+    sortZ: number;
+    persistedZ: number | null;
+    tieOrder: number;
+  };
+
+  const inkDefaultTop = page.inkLayerZIndex == null;
+  const orderedLayers: OrderedLayerEntry[] = [
     ...attachments.map((att, idx) => ({
+      key: `attachment:${att.id}`,
       kind: 'attachment' as const,
       id: att.id,
-      zIndex: att.zIndex ?? 1,
+      sortZ: att.zIndex ?? 1,
+      persistedZ: att.zIndex ?? 1,
       tieOrder: idx,
     })),
     ...blocks.map((blk, idx) => ({
+      key: `block:${blk.id}`,
       kind: 'block' as const,
       id: blk.id,
-      zIndex: blk.zIndex ?? 1,
+      sortZ: blk.zIndex ?? 1,
+      persistedZ: blk.zIndex ?? 1,
       tieOrder: attachments.length + idx,
     })),
-  ].sort((a, b) => a.zIndex - b.zIndex || a.tieOrder - b.tieOrder);
+    {
+      key: 'ink',
+      kind: 'ink' as const,
+      id: 'ink',
+      sortZ: inkDefaultTop ? Number.MAX_SAFE_INTEGER : (page.inkLayerZIndex as number),
+      persistedZ: page.inkLayerZIndex ?? null,
+      tieOrder: attachments.length + blocks.length,
+    },
+  ].sort((a, b) => a.sortZ - b.sortZ || a.tieOrder - b.tieOrder);
+
+  const layerIndexByKey = new Map<string, number>();
+  orderedLayers.forEach((entry, idx) => {
+    layerIndexByKey.set(entry.key, idx);
+  });
+  const inkOrderIndex = layerIndexByKey.get('ink') ?? orderedLayers.length - 1;
 
   const getWindowLayerInfo = (kind: 'block' | 'attachment', id: string) => {
-    const idx = orderedWindows.findIndex((w) => w.kind === kind && w.id === id);
+    const idx = layerIndexByKey.get(`${kind}:${id}`) ?? 0;
     return {
-      rank: idx >= 0 ? idx + 1 : 1,
-      total: Math.max(1, orderedWindows.length),
+      rank: idx + 1,
+      total: Math.max(1, orderedLayers.length),
     };
   };
 
-  const handleReorderWindow = (
-    kind: 'block' | 'attachment',
-    id: string,
-    action: WindowLayerAction
-  ) => {
-    if (!canEdit || orderedWindows.length <= 1) return;
-    const list = [...orderedWindows];
-    const currentIdx = list.findIndex((w) => w.kind === kind && w.id === id);
-    if (currentIdx < 0) return;
-
-    let targetIdx = currentIdx;
-    if (action === 'front') targetIdx = list.length - 1;
-    else if (action === 'forward') targetIdx = Math.min(list.length - 1, currentIdx + 1);
-    else if (action === 'backward') targetIdx = Math.max(0, currentIdx - 1);
-    else if (action === 'back') targetIdx = 0;
-
-    if (targetIdx === currentIdx) return;
-
-    const [moved] = list.splice(currentIdx, 1);
-    list.splice(targetIdx, 0, moved);
-
-    // Normalize layer indices (1..N) and persist only windows whose zIndex changed
-    list.forEach((item, index) => {
+  const applyLayerOrder = (nextBottomToTop: OrderedLayerEntry[]) => {
+    if (!canEdit) return;
+    nextBottomToTop.forEach((item, index) => {
       const nextZ = index + 1;
-      if (item.zIndex === nextZ) return;
+      if (item.kind === 'ink') {
+        const isAtVeryTop = index === nextBottomToTop.length - 1;
+        const desiredInkZ: number | null = isAtVeryTop ? null : nextZ;
+        if ((page.inkLayerZIndex ?? null) !== desiredInkZ) {
+          onUpdatePage({ inkLayerZIndex: desiredInkZ });
+        }
+        return;
+      }
+      if (item.persistedZ === nextZ) return;
       if (item.kind === 'block') {
         const blk = blocks.find((b) => b.id === item.id);
         if (blk) {
@@ -1455,6 +1566,7 @@ export function NoteCanvas({
             locked: Boolean(blk.locked),
             zIndex: nextZ,
             rotation: blk.rotation ?? 0,
+            hidden: Boolean(blk.hidden),
           });
         }
       } else {
@@ -1463,10 +1575,254 @@ export function NoteCanvas({
     });
   };
 
+  const handleReorderWindow = (
+    kind: 'block' | 'attachment',
+    id: string,
+    action: WindowLayerAction
+  ) => {
+    if (!canEdit || orderedLayers.length <= 1) return;
+    const list = [...orderedLayers];
+    const currentIdx = list.findIndex((w) => w.kind === kind && w.id === id);
+    if (currentIdx < 0) return;
+
+    let targetIdx = currentIdx;
+    if (action === 'front') targetIdx = list.length - 1;
+    else if (action === 'forward') targetIdx = Math.min(list.length - 1, currentIdx + 1);
+    else if (action === 'backward') targetIdx = Math.max(0, currentIdx - 1);
+    else if (action === 'back') targetIdx = 0;
+
+    if (targetIdx === currentIdx) return;
+
+    const [moved] = list.splice(currentIdx, 1);
+    list.splice(targetIdx, 0, moved);
+    applyLayerOrder(list);
+  };
+
+  const handleMoveLayerKeysStep = (keys: string[], direction: 'up' | 'down') => {
+    if (!canEdit || keys.length === 0 || orderedLayers.length <= 1) return;
+    const keySet = new Set(keys);
+    const list = [...orderedLayers];
+    let changed = false;
+
+    if (direction === 'up') {
+      // Move toward higher index (Vordergrund)
+      for (let i = list.length - 2; i >= 0; i--) {
+        if (keySet.has(list[i].key) && !keySet.has(list[i + 1].key)) {
+          const tmp = list[i];
+          list[i] = list[i + 1];
+          list[i + 1] = tmp;
+          changed = true;
+        }
+      }
+    } else {
+      // Move toward lower index (Hintergrund)
+      for (let i = 1; i < list.length; i++) {
+        if (keySet.has(list[i].key) && !keySet.has(list[i - 1].key)) {
+          const tmp = list[i];
+          list[i] = list[i - 1];
+          list[i - 1] = tmp;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      applyLayerOrder(list);
+    }
+  };
+
+  const handleReorderLayersByDrop = (
+    draggedKeys: string[],
+    targetKey: string,
+    position: 'above' | 'below'
+  ) => {
+    if (!canEdit || draggedKeys.length === 0) return;
+    const dragSet = new Set(draggedKeys);
+    if (dragSet.has(targetKey)) return;
+
+    const moving = orderedLayers.filter((item) => dragSet.has(item.key));
+    if (moving.length === 0) return;
+    const remaining = orderedLayers.filter((item) => !dragSet.has(item.key));
+    const targetIdx = remaining.findIndex((item) => item.key === targetKey);
+    if (targetIdx < 0) return;
+
+    // In bottom-to-top array: "above" in visual panel = higher z-index = targetIdx + 1; "below" = targetIdx
+    const insertIdx = position === 'above' ? targetIdx + 1 : targetIdx;
+    remaining.splice(insertIdx, 0, ...moving);
+    applyLayerOrder(remaining);
+  };
+
+  const handleResetInkToTop = () => {
+    if (!canEdit) return;
+    const list = [...orderedLayers];
+    const inkIdx = list.findIndex((l) => l.kind === 'ink');
+    if (inkIdx < 0) return;
+    const [inkItem] = list.splice(inkIdx, 1);
+    list.push(inkItem);
+    applyLayerOrder(list);
+  };
+
+  const setLayersHiddenState = (updates: Array<{ key: string; hidden: boolean }>) => {
+    if (updates.length === 0) return;
+    if (!canEdit) {
+      setLocalVisibilityOverrides((prev) => {
+        const next = { ...prev };
+        for (const u of updates) {
+          next[u.key] = u.hidden;
+          if (u.hidden && selectedWindowKey === u.key) {
+            setSelectedWindowKey(null);
+          }
+        }
+        return next;
+      });
+      return;
+    }
+
+    for (const u of updates) {
+      if (u.hidden && selectedWindowKey === u.key) {
+        setSelectedWindowKey(null);
+      }
+      if (u.key === 'ink') {
+        if (Boolean(page.inkLayerHidden) !== u.hidden) {
+          if (u.hidden) {
+            setSelectedStrokeIds(new Set());
+          }
+          onUpdatePage({ inkLayerHidden: u.hidden });
+        }
+      } else if (u.key.startsWith('block:')) {
+        const blockId = u.key.slice('block:'.length);
+        const blk = blocks.find((b) => b.id === blockId);
+        if (blk && Boolean(blk.hidden) !== u.hidden) {
+          onUpsertBlock({
+            id: blk.id,
+            pageId: blk.pageId,
+            x: blk.x,
+            y: blk.y,
+            width: blk.width,
+            content: blk.content,
+            blockType: blk.blockType,
+            bgColor: blk.bgColor ?? null,
+            bgOpacity: blk.bgOpacity ?? (blk.blockType === 'code' ? 100 : 90),
+            locked: Boolean(blk.locked),
+            zIndex: blk.zIndex ?? 1,
+            rotation: blk.rotation ?? 0,
+            hidden: u.hidden,
+          });
+        }
+      } else if (u.key.startsWith('attachment:')) {
+        const attId = u.key.slice('attachment:'.length);
+        const att = attachments.find((a) => a.id === attId);
+        if (att && Boolean(att.hidden) !== u.hidden) {
+          onUpdateAttachment?.(att.id, { hidden: u.hidden });
+        }
+      }
+    }
+  };
+
+  const handleToggleLayerVisibility = (key: string) => {
+    if (key === 'ink') {
+      setLayersHiddenState([{ key: 'ink', hidden: !isInkHidden }]);
+      return;
+    }
+    if (key.startsWith('block:')) {
+      const blk = blocks.find((b) => b.id === key.slice('block:'.length));
+      if (!blk) return;
+      setLayersHiddenState([{ key, hidden: !isLayerHidden(key, blk.hidden) }]);
+      return;
+    }
+    if (key.startsWith('attachment:')) {
+      const att = attachments.find((a) => a.id === key.slice('attachment:'.length));
+      if (!att) return;
+      setLayersHiddenState([{ key, hidden: !isLayerHidden(key, att.hidden) }]);
+    }
+  };
+
+  const handleSetLayersVisibilityBulk = (keys: string[], hidden: boolean) => {
+    setLayersHiddenState(keys.map((key) => ({ key, hidden })));
+  };
+
+  const handleSoloLayers = (keys: string[]) => {
+    const keepVisible = new Set(keys);
+    setLayersHiddenState(
+      orderedLayers.map((entry) => ({
+        key: entry.key,
+        hidden: !keepVisible.has(entry.key),
+      }))
+    );
+  };
+
+  const handleShowAllLayers = () => {
+    setLayersHiddenState(orderedLayers.map((entry) => ({ key: entry.key, hidden: false })));
+  };
+
+  const handleHideAllLayers = () => {
+    setLayersHiddenState(orderedLayers.map((entry) => ({ key: entry.key, hidden: true })));
+  };
+
+  const layerDescriptors: CanvasLayerDescriptor[] = orderedLayers.map((entry, idx) => {
+    const rank = idx + 1;
+    const total = orderedLayers.length;
+    if (entry.kind === 'ink') {
+      return {
+        key: 'ink',
+        kind: 'ink',
+        id: 'ink',
+        title: 'Handschrift & Zeichnungen',
+        subtitle: `${strokes.length} ${strokes.length === 1 ? 'Strich' : 'Striche'} · ${
+          inkDefaultTop ? 'Standard: Ganz vorne' : `Ebene ${rank} von ${total}`
+        }`,
+        hidden: isInkHidden,
+        isFixed: true,
+        isDefaultTopInk: inkDefaultTop,
+        strokeCount: strokes.length,
+      };
+    }
+    if (entry.kind === 'block') {
+      const blk = blocks.find((b) => b.id === entry.id);
+      const meta = blk
+        ? extractBlockLayerMeta(blk)
+        : { title: 'Feld', subtitle: 'Textfeld' };
+      return {
+        key: entry.key,
+        kind: 'block',
+        id: entry.id,
+        title: meta.title,
+        subtitle: meta.subtitle,
+        blockType: blk?.blockType ?? 'note',
+        hidden: isLayerHidden(entry.key, blk?.hidden),
+        locked: Boolean(blk?.locked),
+      };
+    }
+    const att = attachments.find((a) => a.id === entry.id);
+    const kindLabel =
+      att?.kind === 'image'
+        ? 'Bild'
+        : att?.kind === 'video'
+          ? 'Video'
+          : att?.kind === 'pdf'
+            ? 'PDF-Dokument'
+            : 'Datei';
+    return {
+      key: entry.key,
+      kind: 'attachment',
+      id: entry.id,
+      title: att?.filename || 'Anhang',
+      subtitle: kindLabel,
+      attachmentKind: att?.kind ?? 'file',
+      hidden: isLayerHidden(entry.key, att?.hidden),
+      locked: Boolean(att?.locked),
+    };
+  });
+
+  const hiddenLayersCount = layerDescriptors.filter((l) => l.hidden).length;
+
   const addNewBlock = (blockType: TextBlock['blockType']) => {
     if (!canEdit) return;
     const offset = blocks.length * 36;
-    const topZ = orderedWindows.reduce((acc, w) => Math.max(acc, w.zIndex), 0);
+    const topZ = [
+      ...attachments.map((a) => a.zIndex ?? 1),
+      ...blocks.map((b) => b.zIndex ?? 1),
+    ].reduce((acc, z) => Math.max(acc, z), 0);
     const defaultContent =
       blockType === 'checklist'
         ? '[ ] Neue Aufgabe\n[ ] Zweiter Punkt'
@@ -1493,6 +1849,7 @@ export function NoteCanvas({
       locked: false,
       zIndex: topZ + 1,
       rotation: 0,
+      hidden: false,
     };
     if (blockType === 'map') {
       setAutoLocateMapBlockId(newBlock.id);
@@ -2512,6 +2869,39 @@ export function NoteCanvas({
                 </>
               )}
 
+              {/* Layers Panel Toggle */}
+              <button
+                type="button"
+                title="Ebenen anzeigen, ausblenden und verschieben"
+                aria-expanded={layersPanelOpen}
+                onClick={() => {
+                  setActiveRibbonMenu(null);
+                  setLayersPanelOpen((open) => !open);
+                }}
+                className={`relative h-8 px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  layersPanelOpen
+                    ? 'bg-[#6B21A8] text-white shadow-xs'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Ebenen</span>
+                {hiddenLayersCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+                      layersPanelOpen
+                        ? 'bg-white/25 text-white'
+                        : 'bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200'
+                    }`}
+                    title={`${hiddenLayersCount} ausgeblendet`}
+                  >
+                    {hiddenLayersCount}
+                  </span>
+                )}
+              </button>
+
+              <div className="h-5 w-px bg-slate-200 dark:bg-slate-800 mx-0.5" />
+
               <div className="flex items-center gap-0.5 ml-0.5">
                 <button
                   type="button"
@@ -2678,16 +3068,43 @@ export function NoteCanvas({
           </div>
         )}
 
-        {/* Text Containers, Media Attachments & Remote Cursors Layer */}
-        <div
-          className={`absolute inset-0 origin-top-left pointer-events-none ${
-            tool === 'select' ? 'z-10' : 'z-[5]'
-          }`}
-          style={{
-            transform: `translate(${camera.panX}px, ${camera.panY}px) scale(${camera.zoom})`,
-          }}
-        >
-          {attachments.map((att) => {
+        {/* 1. Empty-Canvas Pan & Deselect Hit Layer (Select Mode only) */}
+        {tool === 'select' && (
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={() => {
+              setEraserCursorPos(null);
+              onSendCursor(null, null, false);
+            }}
+            className="absolute inset-0 z-[1] ink-surface pointer-events-auto cursor-grab active:cursor-grabbing"
+          />
+        )}
+
+        {/* 2. Below-Ink DOM Layer + 3. Visual Ink Canvas + 4. Above-Ink DOM Layer */}
+        {(() => {
+          const visibleAttachments = attachments.filter(
+            (att) => !isLayerHidden(`attachment:${att.id}`, att.hidden)
+          );
+          const visibleBlocks = blocks.filter(
+            (blk) => !isLayerHidden(`block:${blk.id}`, blk.hidden)
+          );
+          const belowInkAttachments = visibleAttachments.filter(
+            (att) => (layerIndexByKey.get(`attachment:${att.id}`) ?? 0) < inkOrderIndex
+          );
+          const aboveInkAttachments = visibleAttachments.filter(
+            (att) => (layerIndexByKey.get(`attachment:${att.id}`) ?? 0) > inkOrderIndex
+          );
+          const belowInkBlocks = visibleBlocks.filter(
+            (blk) => (layerIndexByKey.get(`block:${blk.id}`) ?? 0) < inkOrderIndex
+          );
+          const aboveInkBlocks = visibleBlocks.filter(
+            (blk) => (layerIndexByKey.get(`block:${blk.id}`) ?? 0) > inkOrderIndex
+          );
+
+          const renderAttachment = (att: PageAttachment) => {
             const layer = getWindowLayerInfo('attachment', att.id);
             const winKey = `attachment:${att.id}`;
             return (
@@ -2710,9 +3127,9 @@ export function NoteCanvas({
                 }}
               />
             );
-          })}
+          };
 
-          {blocks.map((block) => {
+          const renderBlock = (block: TextBlock) => {
             const layer = getWindowLayerInfo('block', block.id);
             const winKey = `block:${block.id}`;
             return (
@@ -2739,58 +3156,95 @@ export function NoteCanvas({
                 }}
               />
             );
-          })}
+          };
 
-          {/* Live Remote Collaborator Cursors */}
-          {remotePresence.map((u) =>
-            u.cursorX !== null && u.cursorY !== null ? (
+          const transformStyle = {
+            transform: `translate(${camera.panX}px, ${camera.panY}px) scale(${camera.zoom})`,
+          };
+
+          return (
+            <>
+              {/* Below-Ink Containers */}
               <div
-                key={`cur_${u.userId}`}
-                className="absolute pointer-events-none transition-transform duration-75"
-                style={{
-                  transform: `translate(${u.cursorX}px, ${u.cursorY}px)`,
-                  zIndex: 10000,
-                }}
+                className="absolute inset-0 origin-top-left pointer-events-none z-[5]"
+                style={transformStyle}
               >
-                <div
-                  className="w-2.5 h-2.5 rounded-full border-2 border-white shadow-sm"
-                  style={{ backgroundColor: u.color }}
-                />
-                <span
-                  className="mt-0.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-medium text-white whitespace-nowrap"
-                  style={{ backgroundColor: u.color }}
-                >
-                  {u.displayName}
-                </span>
+                {belowInkAttachments.map(renderAttachment)}
+                {belowInkBlocks.map(renderBlock)}
               </div>
-            ) : null
-          )}
-        </div>
 
-        {/* WebGPU / WASM Ink Canvas Overlay */}
-        <canvas
-          ref={canvasRef}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          onPointerLeave={() => {
-            setEraserCursorPos(null);
-            onSendCursor(null, null, false);
-          }}
-          className={`absolute inset-0 w-full h-full ink-surface ${
-            tool === 'select'
-              ? 'pointer-events-auto cursor-grab active:cursor-grabbing z-[5]'
-              : tool === 'pan'
-                ? 'pointer-events-auto cursor-grab active:cursor-grabbing z-20'
+              {/* Fixed Visual Ink Layer (Always pointer-events-none so fields underneath remain clickable in Select mode) */}
+              <canvas
+                ref={canvasRef}
+                className={`absolute inset-0 w-full h-full pointer-events-none z-[10] transition-opacity duration-150 ${
+                  isInkHidden ? 'opacity-0' : 'opacity-100'
+                }`}
+              />
+
+              {/* Above-Ink Containers (only elements explicitly moved in front of Handwriting) */}
+              <div
+                className="absolute inset-0 origin-top-left pointer-events-none z-[15]"
+                style={transformStyle}
+              >
+                {aboveInkAttachments.map(renderAttachment)}
+                {aboveInkBlocks.map(renderBlock)}
+              </div>
+
+              {/* Live Remote Collaborator Cursors */}
+              <div
+                className="absolute inset-0 origin-top-left pointer-events-none z-[20]"
+                style={transformStyle}
+              >
+                {remotePresence.map((u) =>
+                  u.cursorX !== null && u.cursorY !== null ? (
+                    <div
+                      key={`cur_${u.userId}`}
+                      className="absolute pointer-events-none transition-transform duration-75"
+                      style={{
+                        transform: `translate(${u.cursorX}px, ${u.cursorY}px)`,
+                      }}
+                    >
+                      <div
+                        className="w-2.5 h-2.5 rounded-full border-2 border-white shadow-sm"
+                        style={{ backgroundColor: u.color }}
+                      />
+                      <span
+                        className="mt-0.5 inline-block px-1.5 py-0.5 rounded text-[10px] font-medium text-white whitespace-nowrap"
+                        style={{ backgroundColor: u.color }}
+                      >
+                        {u.displayName}
+                      </span>
+                    </div>
+                  ) : null
+                )}
+              </div>
+            </>
+          );
+        })()}
+
+        {/* 5. Drawing / Erasing / Lasso / Pan Pointer Capture Overlay */}
+        {tool !== 'select' && (
+          <div
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerCancel={handlePointerUp}
+            onPointerLeave={() => {
+              setEraserCursorPos(null);
+              onSendCursor(null, null, false);
+            }}
+            className={`absolute inset-0 w-full h-full ink-surface pointer-events-auto z-[25] ${
+              tool === 'pan'
+                ? 'cursor-grab active:cursor-grabbing'
                 : tool === 'precision_eraser' && eraserCursorPos
-                  ? 'pointer-events-auto cursor-none z-20'
-                  : 'pointer-events-auto cursor-crosshair z-20'
-          }`}
-        />
+                  ? 'cursor-none'
+                  : 'cursor-crosshair'
+            }`}
+          />
+        )}
 
         {/* Circular Brush Cursor Overlay for Precision Eraser (works in both WebGPU and Canvas2D) */}
-        {tool === 'precision_eraser' && canEdit && eraserCursorPos && (
+        {tool === 'precision_eraser' && canEdit && !isInkHidden && eraserCursorPos && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute z-30 rounded-full border-2 border-slate-900/80 dark:border-white/85 ring-1 ring-white/90 dark:ring-slate-900/90 bg-purple-500/10"
@@ -2801,6 +3255,32 @@ export function NoteCanvas({
               top: `${eraserCursorPos.y}px`,
               transform: 'translate(-50%, -50%)',
             }}
+          />
+        )}
+
+        {/* Interactive Layers Panel */}
+        {layersPanelOpen && (
+          <LayersPanel
+            layersBottomToTop={layerDescriptors}
+            canEdit={canEdit}
+            selectedWindowKey={selectedWindowKey}
+            onSelectWindow={(key) => {
+              if (key) {
+                setTool('select');
+                setSelectedWindowKey(key);
+              } else {
+                setSelectedWindowKey(null);
+              }
+            }}
+            onToggleVisibility={handleToggleLayerVisibility}
+            onSetVisibilityBulk={handleSetLayersVisibilityBulk}
+            onSoloLayers={handleSoloLayers}
+            onShowAll={handleShowAllLayers}
+            onHideAll={handleHideAllLayers}
+            onMoveKeysStep={handleMoveLayerKeysStep}
+            onReorderByDrop={handleReorderLayersByDrop}
+            onResetInkToTop={handleResetInkToTop}
+            onClose={() => setLayersPanelOpen(false)}
           />
         )}
       </div>
@@ -2893,6 +3373,19 @@ export function NoteCanvas({
             </button>
             <button
               type="button"
+              onClick={() => setLayersPanelOpen((open) => !open)}
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-lg flex flex-col items-center justify-center gap-0.5 ${
+                layersPanelOpen
+                  ? 'text-[#6B21A8] dark:text-purple-400 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+              aria-label="Ebenen"
+            >
+              <Layers className="w-5 h-5" />
+              <span className="text-[10px] leading-none">Ebenen</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(3, Number((c.zoom + 0.15).toFixed(2))) }))}
               className="min-w-[44px] min-h-[44px] px-2 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400"
               aria-label="Vergrößern"
@@ -2928,6 +3421,25 @@ export function NoteCanvas({
             </div>
 
             <div className="space-y-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSheetOpen(false);
+                  setLayersPanelOpen(true);
+                }}
+                className="w-full h-11 px-3.5 rounded-xl border border-purple-200 dark:border-purple-800/70 bg-purple-50/70 dark:bg-purple-950/35 text-slate-900 dark:text-white text-sm font-medium flex items-center justify-between gap-2"
+              >
+                <span className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#6B21A8] dark:text-purple-400" />
+                  <span>Ebenen verwalten ({layerDescriptors.length})</span>
+                </span>
+                {hiddenLayersCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                    {hiddenLayersCount} ausgeblendet
+                  </span>
+                )}
+              </button>
+
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -3878,6 +4390,7 @@ function DraggableTextBlock({
         locked: nextLocked,
         zIndex: block.zIndex ?? 1,
         rotation: nextRotation,
+        hidden: Boolean(block.hidden),
       });
     }, 280);
   };
@@ -3891,7 +4404,7 @@ function DraggableTextBlock({
       scheduleSave(clean, nextPos);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [canEdit, pos, appearance, locked, rotation, block.zIndex]
+    [canEdit, pos, appearance, locked, rotation, block.zIndex, block.hidden]
   );
 
   const captureSelection = useCallback(() => {
@@ -4071,6 +4584,7 @@ function DraggableTextBlock({
         locked,
         zIndex: block.zIndex ?? 1,
         rotation,
+        hidden: Boolean(block.hidden),
       });
     };
     window.addEventListener('pointermove', onMove);
@@ -4128,6 +4642,7 @@ function DraggableTextBlock({
         locked,
         zIndex: block.zIndex ?? 1,
         rotation,
+        hidden: Boolean(block.hidden),
       });
     };
     window.addEventListener('pointermove', onMove);
@@ -4158,6 +4673,7 @@ function DraggableTextBlock({
       locked,
       zIndex: block.zIndex ?? 1,
       rotation: cleanRotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -4225,6 +4741,7 @@ function DraggableTextBlock({
       locked,
       zIndex: block.zIndex ?? 1,
       rotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -4253,6 +4770,7 @@ function DraggableTextBlock({
       locked,
       zIndex: block.zIndex ?? 1,
       rotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -4292,6 +4810,7 @@ function DraggableTextBlock({
       locked,
       zIndex: block.zIndex ?? 1,
       rotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -4314,6 +4833,7 @@ function DraggableTextBlock({
       locked,
       zIndex: block.zIndex ?? 1,
       rotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -4343,6 +4863,7 @@ function DraggableTextBlock({
         locked,
         zIndex: block.zIndex ?? 1,
         rotation,
+        hidden: Boolean(block.hidden),
       });
     } else {
       scheduleSave(currentContent, pos, next, locked, rotation);
@@ -4373,6 +4894,7 @@ function DraggableTextBlock({
       locked: nextLocked,
       zIndex: block.zIndex ?? 1,
       rotation,
+      hidden: Boolean(block.hidden),
     });
   };
 
@@ -5001,6 +5523,7 @@ function DraggableTextBlock({
                 locked,
                 zIndex: block.zIndex ?? 1,
                 rotation,
+                hidden: Boolean(block.hidden),
               });
             } else {
               scheduleSave(nextContent);
@@ -5093,6 +5616,7 @@ interface DraggableAttachmentCardProps {
     locked?: boolean;
     zIndex?: number;
     rotation?: number;
+    hidden?: boolean;
   }) => void;
   onDelete: () => void;
 }

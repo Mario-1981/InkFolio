@@ -616,6 +616,8 @@ export default function App() {
     title?: string;
     paperStyle?: PaperStyle;
     backgroundColor?: string | null;
+    inkLayerZIndex?: number | null;
+    inkLayerHidden?: boolean;
   }) => {
     if (!activePageId) return;
     setActivePage((prev) => (prev ? { ...prev, ...patch } : prev));
@@ -754,6 +756,7 @@ export default function App() {
       locked?: boolean;
       zIndex?: number;
       rotation?: number;
+      hidden?: boolean;
     }
   ) => {
     if (!activePageId) return;

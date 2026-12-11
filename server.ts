@@ -1490,6 +1490,8 @@ async function startServer(): Promise<void> {
         title?: string;
         paperStyle?: PaperStyle;
         backgroundColor?: string | null;
+        inkLayerZIndex?: number | null;
+        inkLayerHidden?: boolean;
       } = {};
       if (typeof req.body?.title === 'string') {
         patch.title = req.body.title.trim().slice(0, 200) || 'Unbenannte Seite';
@@ -1500,6 +1502,17 @@ async function startServer(): Promise<void> {
       const bgColor = sanitizeOptionalHexColor(req.body?.backgroundColor);
       if (bgColor !== undefined) {
         patch.backgroundColor = bgColor;
+      }
+      if (req.body?.inkLayerZIndex === null) {
+        patch.inkLayerZIndex = null;
+      } else if (req.body?.inkLayerZIndex !== undefined) {
+        const parsedInkZ = sanitizeOptionalZIndex(req.body.inkLayerZIndex);
+        if (parsedInkZ !== undefined) {
+          patch.inkLayerZIndex = parsedInkZ;
+        }
+      }
+      if (typeof req.body?.inkLayerHidden === 'boolean') {
+        patch.inkLayerHidden = req.body.inkLayerHidden;
       }
       const updated = await updatePage(page.id, patch);
       realtime.notifyPageUpdated(page.id, patch);
@@ -1705,6 +1718,7 @@ async function startServer(): Promise<void> {
         locked: Boolean(req.body?.locked),
         zIndex: parsedZIndex,
         rotation: parsedRotation ?? 0,
+        hidden: Boolean(req.body?.hidden),
         updatedAt: nowIso(),
       };
       const saved = await upsertPageBlock(block);
@@ -2239,6 +2253,7 @@ async function startServer(): Promise<void> {
         locked?: boolean;
         zIndex?: number;
         rotation?: number;
+        hidden?: boolean;
       } = {};
       if (req.body?.x !== undefined) attPatch.x = Math.max(8, Math.round(Number(req.body.x)));
       if (req.body?.y !== undefined) attPatch.y = Math.max(8, Math.round(Number(req.body.y)));
@@ -2257,6 +2272,7 @@ async function startServer(): Promise<void> {
       if (parsedAttZIndex !== undefined) attPatch.zIndex = parsedAttZIndex;
       const parsedAttRotation = sanitizeOptionalRotation(req.body?.rotation);
       if (parsedAttRotation !== undefined) attPatch.rotation = parsedAttRotation;
+      if (typeof req.body?.hidden === 'boolean') attPatch.hidden = req.body.hidden;
 
       const updated = await updatePageAttachmentLayout(page.id, req.params.attId, attPatch);
       if (!updated) {
