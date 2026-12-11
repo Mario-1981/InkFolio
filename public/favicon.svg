@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="inkfolio-bg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7E22CE"/>
+      <stop offset="55%" stop-color="#581C87"/>
+      <stop offset="100%" stop-color="#2E1065"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#inkfolio-bg)"/>
+  <!-- Open Folio Left Page -->
+  <path d="M13 20.5C13 18.8 14.3 17.5 16 17.5H20.5C25.5 17.5 29.8 19.6 32 22.8V47.5C29.5 45.2 25.4 43.8 20.5 43.8H16C14.3 43.8 13 42.5 13 40.8V20.5Z" fill="#FFFFFF" fill-opacity="0.96"/>
+  <!-- Open Folio Right Page Frame -->
+  <path d="M32 22.8C34.2 19.6 38.5 17.5 43.5 17.5H48C49.7 17.5 51 18.8 51 20.5V40.8C51 42.5 49.7 43.8 48 43.8H43.5C38.6 43.8 34.5 45.2 32 47.5" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Fountain Pen Nib on Right Side -->
+  <path d="M41.5 25.5L46.8 34.8L44.2 42.5H38.8L36.2 34.8L41.5 25.5Z" fill="#FFFFFF"/>
+  <line x1="41.5" y1="25.5" x2="41.5" y2="34.2" stroke="#581C87" stroke-width="1.8" stroke-linecap="round"/>
+  <circle cx="41.5" cy="35.3" r="1.7" fill="#581C87"/>
+</svg>

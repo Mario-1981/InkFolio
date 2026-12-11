@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  BookOpen,
   Fingerprint,
   KeyRound,
   Lock,
@@ -167,18 +166,21 @@ export function AuthGate({ initialized, ssoProviders, ssoOnly, onAuthenticated }
   };
 
   return (
-    <div className="min-h-screen w-full bg-[#F8F9FB] dark:bg-[#0E1015] flex flex-col items-center justify-center px-4 py-10">
+    <div className="min-h-dvh w-full bg-[#F8F9FB] dark:bg-[#0E1015] flex flex-col items-center justify-center px-4 py-8 pb-safe">
       <div className="w-full max-w-[420px]">
-        <div className="flex items-center gap-3 mb-8 justify-center">
-          <div className="w-10 h-10 rounded-xl bg-[#6B21A8] text-white flex items-center justify-center">
-            <BookOpen className="w-5 h-5" />
-          </div>
+        <div className="flex items-center gap-3 mb-7 justify-center">
+          <img
+            src="/icon-192.png"
+            alt="InkFolio"
+            referrerPolicy="no-referrer"
+            className="w-11 h-11 rounded-xl shadow-sm bg-[#6B21A8] object-cover shrink-0"
+          />
           <span className="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
             InkFolio
           </span>
         </div>
 
-        <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-7">
+        <div className="bg-white dark:bg-[#161922] border border-slate-200 dark:border-slate-800 rounded-2xl p-5 sm:p-7">
           {mfaChallenge ? (
             <>
               <div className="mb-6">

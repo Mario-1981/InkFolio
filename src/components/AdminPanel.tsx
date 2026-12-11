@@ -652,24 +652,25 @@ export function AdminPanel({
 
   return (
     <div className="flex-1 h-full overflow-y-auto bg-[#F8F9FB] dark:bg-[#0E1015] pane-scroll">
-      <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8">
+      <div className="max-w-6xl mx-auto px-4 sm:px-8 py-5 sm:py-8 pb-safe">
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-6 border-b border-slate-200 dark:border-slate-800">
-          <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 pb-5 sm:pb-6 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={onClose}
-              className="h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161922] text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 whitespace-nowrap cursor-pointer"
+              className="h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#161922] text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Zurück zu Notizen</span>
+              <span className="hidden sm:inline">Zurück zu Notizen</span>
+              <span className="sm:hidden">Zurück</span>
             </button>
-            <div>
-              <h1 className="font-display text-xl sm:text-2xl font-semibold text-slate-900 dark:text-white">
+            <div className="min-w-0">
+              <h1 className="font-display text-lg sm:text-2xl font-semibold text-slate-900 dark:text-white truncate">
                 Administration
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Benutzer (Admin &amp; Benutzer) · Datenbank, Speicher &amp; MariaDB · Single Sign-On
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                Benutzer · Datenbank &amp; Speicher · SSO
               </p>
             </div>
           </div>

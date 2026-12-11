@@ -35,6 +35,7 @@ import {
   Loader2,
   Lock,
   MapPin,
+  Maximize2,
   MousePointer2,
   Palette,
   Paperclip,
@@ -550,7 +551,11 @@ export function NoteCanvas({
 }: NoteCanvasProps) {
   const canEdit = permission === 'admin' || permission === 'write';
 
-  const [tool, setTool] = useState<ActiveCanvasTool>(canEdit ? 'pen' : 'select');
+  const [tool, setTool] = useState<ActiveCanvasTool>(() => {
+    if (!canEdit) return 'select';
+    if (typeof window !== 'undefined' && window.innerWidth < 768) return 'select';
+    return 'pen';
+  });
   const [penColor, setPenColor] = useState('#111827');
   const [highlighterColor, setHighlighterColor] = useState('#FACC15');
   const [customPenColors, setCustomPenColors] = useState<string[]>(() =>
@@ -579,6 +584,7 @@ export function NoteCanvas({
   const [undoStack, setUndoStack] = useState<StrokeHistoryEntry[]>([]);
   const [redoStack, setRedoStack] = useState<StrokeHistoryEntry[]>([]);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [mobileInsertOpen, setMobileInsertOpen] = useState(false);
   const [activeRibbonMenu, setActiveRibbonMenu] = useState<
     'eraser' | 'selection' | 'shapes' | 'ink' | 'insert' | 'page' | null
   >(null);
@@ -590,6 +596,7 @@ export function NoteCanvas({
   const [layersPanelOpen, setLayersPanelOpen] = useState(false);
   const [localVisibilityOverrides, setLocalVisibilityOverrides] = useState<Record<string, boolean>>({});
   const ribbonRef = useRef<HTMLDivElement | null>(null);
+  const autoFittedPageRef = useRef<string | null>(null);
 
   const isLayerHidden = useCallback(
     (key: string, persistedHidden?: boolean) => {
@@ -689,6 +696,8 @@ export function NoteCanvas({
     setSelectedWindowKey(null);
     setLocalVisibilityOverrides({});
     precisionEraseSessionRef.current = null;
+    autoFittedPageRef.current = null;
+    setCamera({ panX: 0, panY: 0, zoom: 1 });
   }, [page.id]);
 
   // Keep title synced with remote updates
@@ -1155,7 +1164,7 @@ export function NoteCanvas({
       const midX = (pts[0].x + pts[1].x) * 0.5;
       const midY = (pts[0].y + pts[1].y) * 0.5;
       const ps = pinchStartRef.current;
-      const nextZoom = Math.max(0.4, Math.min(3.0, ps.zoom * (dist / ps.dist)));
+      const nextZoom = Math.max(0.3, Math.min(3.0, ps.zoom * (dist / ps.dist)));
       const rect = containerRef.current?.getBoundingClientRect();
       const originX = rect ? ps.midX - rect.left : ps.midX;
       const originY = rect ? ps.midY - rect.top : ps.midY;
@@ -1816,6 +1825,89 @@ export function NoteCanvas({
 
   const hiddenLayersCount = layerDescriptors.filter((l) => l.hidden).length;
 
+  const fitContentToViewport = useCallback(
+    (onlyIfOverflowing = false) => {
+      const container = containerRef.current;
+      if (!container) return;
+      const viewW = container.clientWidth;
+      const viewH = container.clientHeight;
+      if (viewW < 60 || viewH < 60) return;
+
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+
+      for (const b of blocks) {
+        if (isLayerHidden(`block:${b.id}`, b.hidden)) continue;
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.width);
+        maxY = Math.max(maxY, b.y + 180);
+      }
+      for (const a of attachments) {
+        if (isLayerHidden(`attachment:${a.id}`, a.hidden)) continue;
+        minX = Math.min(minX, a.x);
+        minY = Math.min(minY, a.y);
+        maxX = Math.max(maxX, a.x + a.width);
+        maxY = Math.max(maxY, a.y + a.height);
+      }
+      if (!isInkHidden) {
+        for (const s of strokes) {
+          for (const pt of s.points) {
+            minX = Math.min(minX, pt.x - s.size);
+            minY = Math.min(minY, pt.y - s.size);
+            maxX = Math.max(maxX, pt.x + s.size);
+            maxY = Math.max(maxY, pt.y + s.size);
+          }
+        }
+      }
+
+      if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
+        if (!onlyIfOverflowing) {
+          setCamera({ panX: 0, panY: 0, zoom: 1 });
+        }
+        return;
+      }
+
+      const contentW = Math.max(1, maxX - minX);
+      const padX = viewW < 640 ? 14 : 32;
+      const padY = viewW < 640 ? 16 : 32;
+      const fitsHorizontally = minX >= 0 && maxX <= viewW - padX;
+
+      if (onlyIfOverflowing && fitsHorizontally) {
+        return;
+      }
+
+      const targetZoom = Math.max(
+        0.3,
+        Math.min(1, Number(((viewW - padX * 2) / contentW).toFixed(2)))
+      );
+      const scaledW = contentW * targetZoom;
+      const panX =
+        scaledW < viewW - padX * 2
+          ? Math.round((viewW - scaledW) / 2 - minX * targetZoom)
+          : Math.round(padX - minX * targetZoom);
+      const panY = Math.round(padY - minY * targetZoom);
+
+      setCamera({ panX, panY, zoom: targetZoom });
+    },
+    [blocks, attachments, strokes, isLayerHidden, isInkHidden]
+  );
+
+  // Auto-fit desktop-sized notes once on narrow mobile screens so content isn't clipped off-screen
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.innerWidth >= 768) return;
+    if (autoFittedPageRef.current === page.id) return;
+    if (blocks.length === 0 && attachments.length === 0 && strokes.length === 0) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      fitContentToViewport(true);
+      autoFittedPageRef.current = page.id;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [page.id, blocks.length, attachments.length, strokes.length, fitContentToViewport]);
+
   const addNewBlock = (blockType: TextBlock['blockType']) => {
     if (!canEdit) return;
     const offset = blocks.length * 36;
@@ -1831,19 +1923,34 @@ export function NoteCanvas({
           : blockType === 'map'
             ? serializeOsmMapContent(getInitialOsmMapData())
             : '';
+    const defaultWidth =
+      blockType === 'map'
+        ? 540
+        : blockType === 'code'
+          ? 520
+          : blockType === 'markdown'
+            ? 480
+            : 440;
+    const viewportW =
+      containerRef.current?.clientWidth ||
+      (typeof window !== 'undefined' ? window.innerWidth : 1024);
+    const isCompactViewport = viewportW < 640;
+    const blockWidth = isCompactViewport
+      ? Math.max(220, Math.min(defaultWidth, Math.round((viewportW - 24) / camera.zoom)))
+      : defaultWidth;
+    const blockX = isCompactViewport
+      ? Math.round(12 - camera.panX / camera.zoom)
+      : Math.round(48 - camera.panX / camera.zoom + (offset % 120));
+    const blockY = isCompactViewport
+      ? Math.round(16 - camera.panY / camera.zoom + (blocks.length % 4) * 28)
+      : Math.round(48 - camera.panY / camera.zoom + offset);
+
     const newBlock: Omit<TextBlock, 'updatedAt'> = {
       id: createClientId('blk'),
       pageId: page.id,
-      x: Math.round(48 - camera.panX / camera.zoom + (offset % 120)),
-      y: Math.round(48 - camera.panY / camera.zoom + offset),
-      width:
-        blockType === 'map'
-          ? 540
-          : blockType === 'code'
-            ? 520
-            : blockType === 'markdown'
-              ? 480
-              : 440,
+      x: blockX,
+      y: blockY,
+      width: blockWidth,
       content: defaultContent,
       blockType,
       locked: false,
@@ -2945,8 +3052,8 @@ export function NoteCanvas({
         );
       })()}
 
-      {/* Page Header (Title + Clean Unboxed Metadata + Collaborators) */}
-      <div className="px-5 md:px-10 pt-4 pb-3 border-b border-slate-100 dark:border-slate-800/80 flex flex-wrap items-end justify-between gap-4 shrink-0 bg-white dark:bg-[#111318]">
+      {/* Page Header (Compact single-row on mobile, full title + metadata on desktop) */}
+      <div className="px-3 py-2 md:px-10 md:pt-4 md:pb-3 border-b border-slate-100 dark:border-slate-800/80 flex items-center md:items-end justify-between gap-2 md:gap-4 shrink-0 bg-white dark:bg-[#111318]">
         <div className="min-w-0 flex-1 max-w-2xl">
           <input
             type="text"
@@ -2960,9 +3067,9 @@ export function NoteCanvas({
               }
             }}
             placeholder="Seitentitel eingeben…"
-            className="w-full font-display text-xl md:text-2xl font-semibold text-slate-900 dark:text-white bg-transparent border-none focus:outline-none placeholder:text-slate-400"
+            className="w-full font-display text-base md:text-2xl font-semibold text-slate-900 dark:text-white bg-transparent border-none focus:outline-none placeholder:text-slate-400 truncate"
           />
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+          <div className="hidden md:flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
             <span>{formattedDate}</span>
             <span aria-hidden="true">·</span>
             <span>{strokes.length} Handschrift-Striche</span>
@@ -2987,15 +3094,71 @@ export function NoteCanvas({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-1 md:gap-3 shrink-0">
+          {/* Mobile quick canvas controls: Undo, Redo, Layers, Fit */}
+          <div className="flex md:hidden items-center gap-0.5">
+            {canEdit && (undoStack.length > 0 || redoStack.length > 0) && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleUndo}
+                  disabled={undoStack.length === 0}
+                  aria-label="Rückgängig"
+                  className="w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 disabled:opacity-30 flex items-center justify-center active:bg-slate-100 dark:active:bg-slate-800"
+                >
+                  <Undo2 className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRedo}
+                  disabled={redoStack.length === 0}
+                  aria-label="Wiederholen"
+                  className="w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 disabled:opacity-30 flex items-center justify-center active:bg-slate-100 dark:active:bg-slate-800"
+                >
+                  <Redo2 className="w-4 h-4" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileInsertOpen(false);
+                setMobileSheetOpen(false);
+                setLayersPanelOpen((open) => !open);
+              }}
+              aria-label="Ebenen"
+              title="Ebenen anzeigen"
+              className={`relative w-9 h-9 rounded-lg flex items-center justify-center transition-colors ${
+                layersPanelOpen
+                  ? 'bg-[#6B21A8] text-white'
+                  : 'text-slate-600 dark:text-slate-300 active:bg-slate-100 dark:active:bg-slate-800'
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              {hiddenLayersCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-[#111318]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => fitContentToViewport(false)}
+              aria-label="Inhalt einpassen"
+              title="Ansicht einpassen"
+              className="w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 active:bg-slate-100 dark:active:bg-slate-800 flex items-center justify-center"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          </div>
+
           {selectedStrokeIds.size > 0 && canEdit && (
             <button
               type="button"
               onClick={deleteSelectedStrokes}
-              className="h-9 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              className="h-9 px-2.5 md:px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{selectedStrokeIds.size} Auswahl löschen</span>
+              <span className="hidden sm:inline">{selectedStrokeIds.size} Auswahl löschen</span>
+              <span className="sm:hidden">{selectedStrokeIds.size}</span>
             </button>
           )}
 
@@ -3285,49 +3448,112 @@ export function NoteCanvas({
         )}
       </div>
 
-      {/* Mobile Compact Thumb-Zone Bottom Bar (<= 56px, keeps total sticky chrome well below 15% of viewport) */}
-      <div className="md:hidden shrink-0 h-14 pb-safe bg-white/95 dark:bg-[#151821]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-1 z-30">
+      {/* Mobile Compact Thumb-Zone Bottom Bar (5 tabs max, >= 48px touch targets, safe-area aware) */}
+      <div className="md:hidden shrink-0 min-h-[58px] pb-safe bg-white/95 dark:bg-[#151821]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-1.5 py-1 z-30">
         {canEdit ? (
           <>
-            {(
-              [
-                { id: 'select', icon: MousePointer2, label: 'Text' },
-                { id: 'pen', icon: Pen, label: 'Stift' },
-                { id: 'highlighter', icon: Highlighter, label: 'Marker' },
-                { id: 'precision_eraser', icon: Eraser, label: 'Radierer' },
-                { id: 'pan', icon: Hand, label: 'Hand' },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              const active =
-                item.id === 'precision_eraser'
-                  ? tool === 'precision_eraser' || tool === 'eraser'
-                  : tool === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTool(item.id)}
-                  className={`min-w-[44px] min-h-[44px] px-2 rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                    active
-                      ? 'text-[#6B21A8] dark:text-purple-400 font-semibold'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  <Icon className="w-5 h-5" />
-                  <span className="text-[10px] leading-none">{item.label}</span>
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileInsertOpen(false);
+                setTool('select');
+              }}
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                tool === 'select'
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <MousePointer2 className="w-5 h-5" />
+              <span className="text-[10px] leading-none">Auswahl</span>
+            </button>
 
             <button
               type="button"
-              onClick={() => setMobileSheetOpen(true)}
-              aria-label="Stift- und Seitenoptionen"
-              className="min-w-[44px] min-h-[44px] px-2 rounded-lg flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-slate-400"
+              onClick={() => {
+                setMobileInsertOpen(false);
+                if (tool === 'pen' || tool === 'fountain' || tool === 'highlighter') {
+                  setMobileSheetOpen(true);
+                } else {
+                  setTool('pen');
+                }
+              }}
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors relative ${
+                tool === 'pen' || tool === 'fountain' || tool === 'highlighter' || isShapeTool(tool)
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <span className="relative">
+                {tool === 'highlighter' ? (
+                  <Highlighter className="w-5 h-5" />
+                ) : (
+                  <Pen className="w-5 h-5" />
+                )}
+                <span
+                  className="absolute -bottom-0.5 -right-1 w-2.5 h-2.5 rounded-full border border-white dark:border-[#151821]"
+                  style={{ backgroundColor: activeColor }}
+                />
+              </span>
+              <span className="text-[10px] leading-none">
+                {tool === 'highlighter' ? 'Marker' : 'Stift'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileInsertOpen(false);
+                if (tool === 'precision_eraser' || tool === 'eraser') {
+                  setMobileSheetOpen(true);
+                } else {
+                  setTool('precision_eraser');
+                }
+              }}
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                tool === 'precision_eraser' || tool === 'eraser'
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Eraser className="w-5 h-5" />
+              <span className="text-[10px] leading-none">Radierer</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileSheetOpen(false);
+                setLayersPanelOpen(false);
+                setMobileInsertOpen((v) => !v);
+              }}
+              aria-label="Inhalt einfügen"
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                mobileInsertOpen
+                  ? 'bg-[#6B21A8] text-white font-semibold'
+                  : 'text-[#6B21A8] dark:text-purple-400 font-medium'
+              }`}
+            >
+              <Plus className="w-5 h-5" />
+              <span className="text-[10px] leading-none">Einfügen</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setMobileInsertOpen(false);
+                setLayersPanelOpen(false);
+                setMobileSheetOpen(true);
+              }}
+              aria-label="Werkzeuge und Seitenoptionen"
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
+                mobileSheetOpen
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
             >
               <SlidersHorizontal className="w-5 h-5" />
-              <span className="text-[10px] leading-none">Optionen</span>
+              <span className="text-[10px] leading-none">Mehr</span>
             </button>
           </>
         ) : (
@@ -3335,9 +3561,9 @@ export function NoteCanvas({
             <button
               type="button"
               onClick={() => setTool('select')}
-              className={`min-w-[44px] min-h-[44px] px-3 rounded-lg flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 ${
                 tool === 'select'
-                  ? 'text-[#6B21A8] dark:text-purple-400 font-semibold'
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
@@ -3347,9 +3573,9 @@ export function NoteCanvas({
             <button
               type="button"
               onClick={() => setTool('pan')}
-              className={`min-w-[44px] min-h-[44px] px-3 rounded-lg flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 ${
                 tool === 'pan'
-                  ? 'text-[#6B21A8] dark:text-purple-400 font-semibold'
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
             >
@@ -3358,25 +3584,20 @@ export function NoteCanvas({
             </button>
             <button
               type="button"
-              onClick={() => setCamera((c) => ({ ...c, zoom: Math.max(0.4, Number((c.zoom - 0.15).toFixed(2))) }))}
-              className="min-w-[44px] min-h-[44px] px-2 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400"
-              aria-label="Verkleinern"
+              onClick={() => fitContentToViewport(false)}
+              className="flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-slate-600 dark:text-slate-400"
             >
-              <ZoomOut className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setCamera({ panX: 0, panY: 0, zoom: 1 })}
-              className="min-w-[44px] min-h-[44px] px-2 rounded-lg text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400"
-            >
-              {Math.round(camera.zoom * 100)}%
+              <Maximize2 className="w-5 h-5" />
+              <span className="text-[10px] font-mono tabular-nums leading-none">
+                {Math.round(camera.zoom * 100)}%
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setLayersPanelOpen((open) => !open)}
-              className={`min-w-[44px] min-h-[44px] px-2 rounded-lg flex flex-col items-center justify-center gap-0.5 ${
+              className={`flex-1 min-h-[46px] rounded-xl flex flex-col items-center justify-center gap-0.5 ${
                 layersPanelOpen
-                  ? 'text-[#6B21A8] dark:text-purple-400 font-semibold'
+                  ? 'bg-purple-50 dark:bg-purple-950/50 text-[#6B21A8] dark:text-purple-300 font-semibold'
                   : 'text-slate-600 dark:text-slate-400'
               }`}
               aria-label="Ebenen"
@@ -3384,17 +3605,147 @@ export function NoteCanvas({
               <Layers className="w-5 h-5" />
               <span className="text-[10px] leading-none">Ebenen</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setCamera((c) => ({ ...c, zoom: Math.min(3, Number((c.zoom + 0.15).toFixed(2))) }))}
-              className="min-w-[44px] min-h-[44px] px-2 rounded-lg flex items-center justify-center text-slate-600 dark:text-slate-400"
-              aria-label="Vergrößern"
-            >
-              <ZoomIn className="w-5 h-5" />
-            </button>
           </>
         )}
       </div>
+
+      {/* Dedicated Mobile Insert Bottom Sheet */}
+      {mobileInsertOpen && canEdit && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end"
+          onClick={() => setMobileInsertOpen(false)}
+        >
+          <div
+            className="w-full bg-white dark:bg-[#161922] rounded-t-3xl p-5 pb-safe max-h-[82dvh] overflow-y-auto shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-3" />
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Inhalt einfügen
+              </h3>
+              <button
+                type="button"
+                onClick={() => setMobileInsertOpen(false)}
+                aria-label="Schließen"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  addNewBlock('note');
+                  setMobileInsertOpen(false);
+                }}
+                className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 active:scale-[0.98] transition-transform"
+              >
+                <span className="w-9 h-9 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-[#6B21A8] dark:text-purple-300 flex items-center justify-center shrink-0">
+                  <Type className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">Textfeld</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  addNewBlock('checklist');
+                  setMobileInsertOpen(false);
+                }}
+                className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 active:scale-[0.98] transition-transform"
+              >
+                <span className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                  <CheckSquare className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">Checkliste</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  addNewBlock('markdown');
+                  setMobileInsertOpen(false);
+                }}
+                className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 active:scale-[0.98] transition-transform"
+              >
+                <span className="w-9 h-9 rounded-xl bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+                  <FileCode2 className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">Markdown</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  addNewBlock('code');
+                  setMobileInsertOpen(false);
+                }}
+                className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 active:scale-[0.98] transition-transform"
+              >
+                <span className="w-9 h-9 rounded-xl bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
+                  <Code2 className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">Codeblock</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  addNewBlock('map');
+                  setMobileInsertOpen(false);
+                }}
+                className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 active:scale-[0.98] transition-transform col-span-2"
+              >
+                <span className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4" />
+                </span>
+                <span className="text-sm font-medium text-slate-900 dark:text-white">
+                  Karte (OpenStreetMap)
+                </span>
+              </button>
+
+              {onUploadFiles && (
+                <>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => {
+                      setMobileInsertOpen(false);
+                      triggerCameraCapture();
+                    }}
+                    className="min-h-[56px] px-3.5 rounded-2xl bg-[#6B21A8] text-white text-left flex items-center gap-3 disabled:opacity-50 active:scale-[0.98] transition-transform"
+                  >
+                    <span className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                      <Camera className="w-4 h-4" />
+                    </span>
+                    <span className="text-sm font-medium">Foto</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => {
+                      setMobileInsertOpen(false);
+                      triggerFilePicker();
+                    }}
+                    className="min-h-[56px] px-3.5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 text-left flex items-center gap-3 disabled:opacity-50 active:scale-[0.98] transition-transform"
+                  >
+                    <span className="w-9 h-9 rounded-xl bg-purple-100 dark:bg-purple-950/60 text-[#6B21A8] dark:text-purple-300 flex items-center justify-center shrink-0">
+                      <Paperclip className="w-4 h-4" />
+                    </span>
+                    <span className="text-sm font-medium text-slate-900 dark:text-white truncate">
+                      Datei / Bild
+                    </span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Mobile Options Bottom Sheet */}
       {mobileSheetOpen && (
@@ -3403,13 +3754,13 @@ export function NoteCanvas({
           onClick={() => setMobileSheetOpen(false)}
         >
           <div
-            className="w-full bg-white dark:bg-[#161922] rounded-t-3xl p-5 pb-safe max-h-[82vh] overflow-y-auto"
+            className="w-full bg-white dark:bg-[#161922] rounded-t-3xl p-5 pb-safe max-h-[84dvh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="w-10 h-1 bg-slate-300 dark:bg-slate-700 rounded-full mx-auto mb-4" />
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-                Werkzeuge & Seite
+                Werkzeuge &amp; Seite
               </h3>
               <button
                 type="button"
@@ -3421,6 +3772,94 @@ export function NoteCanvas({
             </div>
 
             <div className="space-y-5">
+              {/* Mobile Zoom & Fit Controls */}
+              <div className="flex items-center justify-between gap-2 p-1.5 rounded-2xl bg-slate-100 dark:bg-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCamera((c) => ({
+                      ...c,
+                      zoom: Math.max(0.3, Number((c.zoom - 0.15).toFixed(2))),
+                    }))
+                  }
+                  aria-label="Verkleinern"
+                  className="w-11 h-10 rounded-xl bg-white dark:bg-[#161922] text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-xs"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCamera({ panX: 0, panY: 0, zoom: 1 })}
+                  className="flex-1 h-10 rounded-xl text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {Math.round(camera.zoom * 100)}% (100%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCamera((c) => ({
+                      ...c,
+                      zoom: Math.min(3, Number((c.zoom + 0.15).toFixed(2))),
+                    }))
+                  }
+                  aria-label="Vergrößern"
+                  className="w-11 h-10 rounded-xl bg-white dark:bg-[#161922] text-slate-700 dark:text-slate-200 flex items-center justify-center shadow-xs"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitContentToViewport(false);
+                    setMobileSheetOpen(false);
+                  }}
+                  className="h-10 px-3 rounded-xl bg-[#6B21A8] text-white text-xs font-medium flex items-center gap-1.5 shrink-0"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  <span>Anpassen</span>
+                </button>
+              </div>
+
+              {/* Extra Drawing & Navigation Tools */}
+              <div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+                  Stift- &amp; Auswahl-Modi
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'pen', icon: Pen, label: 'Stift' },
+                      { id: 'highlighter', icon: Highlighter, label: 'Textmarker' },
+                      { id: 'fountain', icon: PenTool, label: 'Füller' },
+                      { id: 'pan', icon: Hand, label: 'Schieben' },
+                      { id: 'lasso', icon: Lasso, label: 'Lasso' },
+                      { id: 'rect_select', icon: SquareDashed, label: 'Rechteck' },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = tool === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setTool(item.id);
+                          setMobileSheetOpen(false);
+                        }}
+                        className={`h-11 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                          active
+                            ? 'bg-[#6B21A8] border-[#6B21A8] text-white'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
@@ -4606,7 +5045,7 @@ function DraggableTextBlock({
       const worldDx = (clientX - startX) / zoom;
       const worldDy = (clientY - startY) / zoom;
       const localDx = worldDx * cos + worldDy * sin;
-      return Math.max(260, Math.min(960, origWidth + localDx));
+      return Math.max(220, Math.min(960, origWidth + localDx));
     };
 
     const onMove = (me: PointerEvent) => {
@@ -5003,7 +5442,7 @@ function DraggableTextBlock({
           <div className="rounded-lg bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 shadow-md overflow-hidden text-slate-800 dark:text-slate-100">
             <div
               onPointerDown={locked ? undefined : handleDragStart}
-              className={`h-7 px-2 flex items-center justify-between gap-2 ${
+              className={`h-8 md:h-7 px-2 flex items-center justify-between gap-2 touch-none ${
                 locked ? 'cursor-default' : 'cursor-move'
               }`}
             >
@@ -5563,7 +6002,7 @@ function DraggableTextBlock({
         <div
           onPointerDown={handleWidthResizeStart}
           title="Breite anpassen"
-          className={`absolute top-1 right-0 bottom-1 w-2.5 cursor-ew-resize transition-opacity flex items-center justify-center ${
+          className={`absolute top-1 right-0 bottom-1 w-4 md:w-2.5 cursor-ew-resize touch-none transition-opacity flex items-center justify-center ${
             showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
@@ -5961,7 +6400,7 @@ function DraggableAttachmentCard({
         >
           <div
             onPointerDown={canEdit && !locked ? handleDragStart : undefined}
-            className={`h-9 px-2.5 rounded-lg bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 shadow-md text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 ${
+            className={`h-9 px-2.5 rounded-lg bg-white/95 dark:bg-[#161922]/95 backdrop-blur-xs border border-slate-200 dark:border-slate-700 shadow-md text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2 touch-none ${
               canEdit && !locked ? 'cursor-move' : 'cursor-default'
             }`}
           >
@@ -6191,11 +6630,11 @@ function DraggableAttachmentCard({
         <div
           onPointerDown={handleResizeStart}
           title="Größe ändern"
-          className={`absolute bottom-0 right-0 w-5 h-5 cursor-nwse-resize flex items-end justify-end p-1 rounded-br-xl bg-gradient-to-tl from-slate-200/85 dark:from-slate-700/85 to-transparent transition-opacity duration-150 ${
+          className={`absolute bottom-0 right-0 w-7 h-7 md:w-5 md:h-5 cursor-nwse-resize touch-none flex items-end justify-end p-1 rounded-br-xl bg-gradient-to-tl from-slate-200/85 dark:from-slate-700/85 to-transparent transition-opacity duration-150 ${
             showChrome ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >
-          <span className="w-2 h-2 border-r-2 border-b-2 border-slate-500 dark:border-slate-300" />
+          <span className="w-2.5 h-2.5 md:w-2 md:h-2 border-r-2 border-b-2 border-slate-500 dark:border-slate-300" />
         </div>
       )}
 

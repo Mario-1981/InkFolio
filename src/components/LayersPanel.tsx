@@ -211,16 +211,28 @@ export function LayersPanel({
   }, [canEdit, layersTopToBottom, validSelectedKeys]);
 
   return (
-    <aside
-      aria-label="Ebenen-Verwaltung"
-      onPointerDown={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      onDragOver={(e) => e.stopPropagation()}
-      onDrop={(e) => e.stopPropagation()}
-      className="absolute top-3 right-3 bottom-3 z-[35] w-80 max-w-[calc(100%-1.5rem)] rounded-2xl border border-slate-200 dark:border-slate-700 bg-white/96 dark:bg-[#161922]/96 backdrop-blur-md shadow-2xl flex flex-col overflow-hidden"
-    >
-      {/* Header */}
-      <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
+    <>
+      {/* Mobile backdrop overlay */}
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="md:hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-xs"
+      />
+      <aside
+        aria-label="Ebenen-Verwaltung"
+        onPointerDown={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+        onDragOver={(e) => e.stopPropagation()}
+        onDrop={(e) => e.stopPropagation()}
+        className="fixed inset-x-0 bottom-0 z-50 max-h-[78dvh] rounded-t-3xl pb-safe md:pb-0 md:inset-x-auto md:absolute md:top-3 md:right-3 md:bottom-3 md:z-[35] md:w-80 md:max-w-[calc(100%-1.5rem)] md:max-h-none md:rounded-2xl border-t md:border border-slate-200 dark:border-slate-700 bg-white/98 dark:bg-[#161922]/98 backdrop-blur-md shadow-2xl flex flex-col overflow-hidden"
+      >
+        {/* Mobile grab handle */}
+        <div className="md:hidden pt-2.5 pb-1 flex justify-center shrink-0">
+          <div className="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700" />
+        </div>
+        {/* Header */}
+        <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <Layers className="w-4 h-4 text-[#6B21A8] dark:text-purple-400 shrink-0" />
           <h3 className="font-display text-sm font-semibold text-slate-900 dark:text-white truncate">
@@ -528,20 +540,20 @@ export function LayersPanel({
 
               {/* Quick Reorder + Visibility Toggle */}
               <div
-                className="flex items-center gap-0.5 shrink-0"
+                className="flex items-center gap-1 md:gap-0.5 shrink-0"
                 onClick={(e) => e.stopPropagation()}
               >
                 {canEdit && (
-                  <div className="flex flex-col">
+                  <div className="flex md:flex-col items-center gap-0.5 md:gap-0">
                     <button
                       type="button"
                       disabled={isTopmost}
                       onClick={() => onMoveKeysStep([layer.key], 'up')}
                       title="Eine Ebene nach vorne"
                       aria-label={`${layer.title} eine Ebene nach vorne`}
-                      className="w-5 h-4 rounded hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 disabled:opacity-25 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                      className="w-8 h-8 md:w-5 md:h-4 rounded-lg md:rounded hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 disabled:opacity-25 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
                     >
-                      <ArrowUp className="w-3 h-3" />
+                      <ArrowUp className="w-3.5 h-3.5 md:w-3 md:h-3" />
                     </button>
                     <button
                       type="button"
@@ -549,9 +561,9 @@ export function LayersPanel({
                       onClick={() => onMoveKeysStep([layer.key], 'down')}
                       title="Eine Ebene nach hinten"
                       aria-label={`${layer.title} eine Ebene nach hinten`}
-                      className="w-5 h-4 rounded hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 disabled:opacity-25 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
+                      className="w-8 h-8 md:w-5 md:h-4 rounded-lg md:rounded hover:bg-slate-200/80 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 disabled:opacity-25 flex items-center justify-center cursor-pointer disabled:cursor-not-allowed"
                     >
-                      <ArrowDown className="w-3 h-3" />
+                      <ArrowDown className="w-3.5 h-3.5 md:w-3 md:h-3" />
                     </button>
                   </div>
                 )}
@@ -564,7 +576,7 @@ export function LayersPanel({
                       ? `${layer.title} einblenden`
                       : `${layer.title} ausblenden`
                   }
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`w-9 h-9 md:w-7 md:h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
                     layer.hidden
                       ? 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
                       : 'text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
@@ -589,9 +601,10 @@ export function LayersPanel({
       {/* Footer Hint */}
       <div className="px-3.5 py-2 border-t border-slate-100 dark:border-slate-800/80 bg-slate-50/70 dark:bg-[#12151d] text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
         {canEdit
-          ? 'Ziehen oder Pfeile zum Verschieben · Shift+Klick für Mehrfachauswahl'
+          ? 'Pfeile oder Ziehen zum Verschieben · Checkbox für Mehrfachauswahl'
           : 'Nur Lesezugriff: Sichtbarkeit wird lokal für diese Ansicht umgeschaltet'}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }
