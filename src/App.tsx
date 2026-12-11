@@ -1699,7 +1699,7 @@ export default function App() {
             className="flex items-center gap-2 font-display text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             <img
-              src="/icon-192.png"
+              src="/icon-192.png?v=2"
               alt="InkFolio"
               referrerPolicy="no-referrer"
               className="w-7 h-7 rounded-lg bg-[#6B21A8] object-cover shrink-0 shadow-xs"

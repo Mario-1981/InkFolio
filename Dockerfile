@@ -11,6 +11,7 @@ COPY package.json ./
 RUN npm install --legacy-peer-deps --no-audit --no-fund
 
 COPY index.html tsconfig.json vite.config.ts server.ts ./
+COPY public ./public
 COPY src ./src
 COPY server ./server
 

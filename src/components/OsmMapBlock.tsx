@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUp,
   ExternalLink,
+  Hand,
   Loader2,
   LocateFixed,
   MapPin,
@@ -38,11 +39,14 @@ interface OsmMapBlockProps {
   rotation?: number;
   canEdit: boolean;
   interactive: boolean;
+  selected?: boolean;
+  locked?: boolean;
   showControls?: boolean;
   disableIframePointer?: boolean;
   autoLocate?: boolean;
   onAutoLocateHandled?: () => void;
   onSettingsOpenChange?: (open: boolean) => void;
+  onRequestDragStart?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onChange: (nextContent: string, immediate?: boolean) => void;
 }
 
@@ -53,11 +57,14 @@ export function OsmMapBlock({
   rotation = 0,
   canEdit,
   interactive,
+  selected = false,
+  locked = false,
   showControls = false,
   disableIframePointer = false,
   autoLocate = false,
   onAutoLocateHandled,
   onSettingsOpenChange,
+  onRequestDragStart,
   onChange,
 }: OsmMapBlockProps) {
   const data = useMemo(() => parseOsmMapContent(content), [content]);
@@ -78,6 +85,7 @@ export function OsmMapBlock({
   } | null>(null);
   const [isResizingHeight, setIsResizingHeight] = useState(false);
   const [draftHeight, setDraftHeight] = useState<number | null>(null);
+  const [iframeInteractive, setIframeInteractive] = useState(false);
   const autoLocatedOnceRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -95,8 +103,14 @@ export function OsmMapBlock({
   }, [interactive, settingsOpen]);
 
   useEffect(() => {
-    onSettingsOpenChange?.(settingsOpen || isResizingHeight);
-  }, [isResizingHeight, onSettingsOpenChange, settingsOpen]);
+    if (!interactive || !selected || settingsOpen || disableIframePointer) {
+      setIframeInteractive(false);
+    }
+  }, [interactive, selected, settingsOpen, disableIframePointer]);
+
+  useEffect(() => {
+    onSettingsOpenChange?.(settingsOpen || isResizingHeight || iframeInteractive);
+  }, [iframeInteractive, isResizingHeight, onSettingsOpenChange, settingsOpen]);
 
   const effectiveData: OsmMapBlockData = useMemo(
     () =>
@@ -315,10 +329,12 @@ export function OsmMapBlock({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const iframeBlocked = !interactive || disableIframePointer || isResizingHeight;
+  const iframeBlocked =
+    !interactive || disableIframePointer || isResizingHeight || !iframeInteractive;
   const currentLayerLabel =
     OSM_LAYER_OPTIONS.find((opt) => opt.id === effectiveData.layer)?.label ?? 'Standard';
-  const controlsVisible = interactive && (showControls || settingsOpen || isResizingHeight || locatingGps);
+  const controlsVisible =
+    interactive && (showControls || settingsOpen || isResizingHeight || locatingGps || iframeInteractive);
 
   return (
     <div className="relative w-full select-none">
@@ -335,6 +351,24 @@ export function OsmMapBlock({
           sandbox="allow-scripts allow-same-origin allow-popups"
           className={`w-full h-full border-0 block ${iframeBlocked ? 'pointer-events-none' : ''}`}
         />
+        {/* Touch & Mouse Grab Shield: ensures tapping selects the map on touchscreens and dragging moves the block */}
+        {interactive && !iframeInteractive && (
+          <div
+            onPointerDown={(e) => {
+              if (canEdit && !locked && onRequestDragStart) {
+                onRequestDragStart(e);
+              }
+            }}
+            title={
+              canEdit && !locked
+                ? 'Zum Verschieben ziehen oder antippen zum Auswählen'
+                : 'Antippen zum Auswählen'
+            }
+            className={`absolute inset-0 z-10 touch-none ${
+              canEdit && !locked ? 'cursor-move' : 'cursor-pointer'
+            }`}
+          />
+        )}
       </div>
 
       {/* Floating Map Controls Overlay (visible only when hovered or selected in selection mode) */}
@@ -359,6 +393,34 @@ export function OsmMapBlock({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {interactive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  setIframeInteractive((prev) => !prev);
+                }}
+                title={
+                  iframeInteractive
+                    ? 'Karten-Interaktion beenden (Feld wieder verschiebbar)'
+                    : 'Karte direkt im Ausschnitt verschieben / zoomen'
+                }
+                aria-label={
+                  iframeInteractive
+                    ? 'Karten-Interaktion beenden'
+                    : 'Karte direkt im Ausschnitt bedienen'
+                }
+                className={`h-7 md:h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
+                  iframeInteractive
+                    ? 'bg-[#6B21A8] border-[#6B21A8] text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                <Hand className="w-3 h-3" />
+                <span className="hidden sm:inline">{iframeInteractive ? 'Fertig' : 'Karte'}</span>
+              </button>
+            )}
+
             {canEdit && interactive && (
               <>
                 <button
@@ -367,7 +429,7 @@ export function OsmMapBlock({
                   disabled={locatingGps}
                   title="Aktuelle GPS-Position verwenden"
                   aria-label="Aktuelle GPS-Position verwenden"
-                  className="h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  className="h-7 md:h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
                 >
                   {locatingGps ? (
                     <Loader2 className="w-3 h-3 animate-spin text-[#6B21A8] dark:text-purple-400" />
@@ -384,7 +446,7 @@ export function OsmMapBlock({
                     disabled={data.zoom <= 2}
                     title="Herauszoomen"
                     aria-label="Herauszoomen"
-                    className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+                    className="w-7 h-7 md:w-6 md:h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
                   >
                     <Minus className="w-3 h-3" />
                   </button>
@@ -394,7 +456,7 @@ export function OsmMapBlock({
                     disabled={data.zoom >= 19}
                     title="Hineinzoomen"
                     aria-label="Hineinzoomen"
-                    className="w-6 h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 border-l border-slate-200 dark:border-slate-700 cursor-pointer"
+                    className="w-7 h-7 md:w-6 md:h-6 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 border-l border-slate-200 dark:border-slate-700 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />
                   </button>
@@ -402,16 +464,19 @@ export function OsmMapBlock({
 
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen((prev) => !prev)}
+                  onClick={() => {
+                    setIframeInteractive(false);
+                    setSettingsOpen((prev) => !prev);
+                  }}
                   title="Ort suchen & Kartenausschnitt anpassen"
-                  className={`h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
+                  className={`h-7 md:h-6 px-2 rounded-md text-[11px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
                     settingsOpen
                       ? 'bg-[#6B21A8] border-[#6B21A8] text-white'
                       : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
                   }`}
                 >
                   <SlidersHorizontal className="w-3 h-3" />
-                  <span>Ort & Optionen</span>
+                  <span className="hidden sm:inline">Ort &amp; Optionen</span>
                 </button>
               </>
             )}
@@ -421,7 +486,7 @@ export function OsmMapBlock({
               target="_blank"
               rel="noopener noreferrer"
               title="In OpenStreetMap öffnen"
-              className="h-6 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 text-[11px]"
+              className="h-7 md:h-6 px-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 text-[11px]"
             >
               <ExternalLink className="w-3 h-3" />
             </a>
@@ -659,7 +724,7 @@ export function OsmMapBlock({
         <div
           onPointerDown={handleHeightResizeStart}
           title="Kartenhöhe per Ziehen anpassen"
-          className={`absolute bottom-2 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-md bg-white/92 dark:bg-[#161922]/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-700/90 shadow-sm cursor-ns-resize flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-200 transition-opacity duration-150 ${
+          className={`absolute bottom-2 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 md:px-2.5 md:py-0.5 rounded-md bg-white/92 dark:bg-[#161922]/92 backdrop-blur-xs border border-slate-200/90 dark:border-slate-700/90 shadow-sm cursor-ns-resize touch-none flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-700 dark:text-slate-200 transition-opacity duration-150 ${
             controlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
           }`}
         >

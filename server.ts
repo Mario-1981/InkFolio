@@ -3374,11 +3374,17 @@ export class ErrorOverlay extends HTMLElement {}
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.endsWith('.webmanifest')) {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
           }
         },
       })
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (/\.(png|ico|svg|jpg|jpeg|webp|webmanifest|js|css|map|woff2?)$/i.test(req.path)) {
+        return res.status(404).end();
+      }
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });

@@ -4980,24 +4980,37 @@ function DraggableTextBlock({
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canEdit || locked) return;
     e.stopPropagation();
+    e.preventDefault();
+    onSelect();
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = pos.x;
     const origY = pos.y;
-    setIsDraggingOrResizing(true);
+    let moved = false;
 
     const onMove = (me: PointerEvent) => {
-      const next = {
-        ...pos,
+      if (me.pointerId !== pointerId) return;
+      if (!moved && Math.hypot(me.clientX - startX, me.clientY - startY) < 3) {
+        return;
+      }
+      if (!moved) {
+        moved = true;
+        setIsDraggingOrResizing(true);
+      }
+      setPos((p) => ({
+        ...p,
         x: Math.max(8, origX + (me.clientX - startX) / zoom),
         y: Math.max(8, origY + (me.clientY - startY) / zoom),
-      };
-      setPos(next);
+      }));
     };
     const onUp = (me: PointerEvent) => {
+      if (me.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       setIsDraggingOrResizing(false);
+      if (!moved) return;
       const finalPos = {
         ...pos,
         x: Math.max(8, Math.round(origX + (me.clientX - startX) / zoom)),
@@ -5028,6 +5041,7 @@ function DraggableTextBlock({
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleWidthResizeStart = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -5940,11 +5954,14 @@ function DraggableTextBlock({
           rotation={rotation}
           canEdit={canEdit}
           interactive={interactive}
+          selected={selected}
+          locked={locked}
           showControls={showChrome}
           disableIframePointer={isDraggingOrResizing || isRotating}
           autoLocate={autoLocateMap}
           onAutoLocateHandled={onAutoLocateMapHandled}
           onSettingsOpenChange={setMapControlsActive}
+          onRequestDragStart={canEdit && !locked ? handleDragStart : undefined}
           onChange={(nextContent, immediate) => {
             setContent(nextContent);
             if (immediate) {
@@ -6195,12 +6212,16 @@ function DraggableAttachmentCard({
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!canEdit || locked) return;
     e.stopPropagation();
+    e.preventDefault();
+    onSelect();
+    const pointerId = e.pointerId;
     const startX = e.clientX;
     const startY = e.clientY;
     const orig = { ...box };
     setIsDraggingOrResizing(true);
 
     const onMove = (me: PointerEvent) => {
+      if (me.pointerId !== pointerId) return;
       setBox({
         ...orig,
         x: Math.max(8, orig.x + (me.clientX - startX) / zoom),
@@ -6208,6 +6229,7 @@ function DraggableAttachmentCard({
       });
     };
     const onUp = (me: PointerEvent) => {
+      if (me.pointerId !== pointerId) return;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -6592,7 +6614,9 @@ function DraggableAttachmentCard({
               src={attachment.mediaUrl}
               title={attachment.filename}
               className={`w-full h-full border-0 ${
-                !interactive || isDraggingOrResizing || isRotating ? 'pointer-events-none' : ''
+                !interactive || !selected || isDraggingOrResizing || isRotating
+                  ? 'pointer-events-none'
+                  : ''
               }`}
             />
           </div>

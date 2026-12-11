@@ -170,7 +170,7 @@ export function AuthGate({ initialized, ssoProviders, ssoOnly, onAuthenticated }
       <div className="w-full max-w-[420px]">
         <div className="flex items-center gap-3 mb-7 justify-center">
           <img
-            src="/icon-192.png"
+            src="/icon-192.png?v=2"
             alt="InkFolio"
             referrerPolicy="no-referrer"
             className="w-11 h-11 rounded-xl shadow-sm bg-[#6B21A8] object-cover shrink-0"
