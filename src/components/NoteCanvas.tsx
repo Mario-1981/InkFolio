@@ -4716,6 +4716,7 @@ function DraggableTextBlock({
   const [isDraggingOrResizing, setIsDraggingOrResizing] = useState(false);
   const [isRotating, setIsRotating] = useState(false);
   const [mapControlsActive, setMapControlsActive] = useState(false);
+  const [textColorOpen, setTextColorOpen] = useState(false);
   const [mdMode, setMdMode] = useState<'edit' | 'preview'>(() =>
     block.blockType === 'markdown' && block.content.trim().length > 0 ? 'preview' : 'edit'
   );
@@ -4726,7 +4727,7 @@ function DraggableTextBlock({
     strikeThrough: false,
     fontSize: 15,
     fontFamily: TEXT_FONTS[0].css as string,
-    color: '#111827',
+    color: darkMode ? '#F1F5F9' : '#111827',
   });
 
   const isFocusedRef = useRef(false);
@@ -4744,23 +4745,25 @@ function DraggableTextBlock({
       setIsFocused(false);
       setAppearanceOpen(false);
       setLayerOpen(false);
+      setTextColorOpen(false);
       setMapControlsActive(false);
     }
   }, [interactive]);
 
   useEffect(() => {
-    if (!isFocused && !appearanceOpen && !layerOpen) return;
+    if (!isFocused && !appearanceOpen && !layerOpen && !textColorOpen) return;
     const onOutsidePointerDown = (e: PointerEvent) => {
       if (blockRootRef.current && !blockRootRef.current.contains(e.target as Node | null)) {
         isFocusedRef.current = false;
         setIsFocused(false);
         setAppearanceOpen(false);
         setLayerOpen(false);
+        setTextColorOpen(false);
       }
     };
     window.addEventListener('pointerdown', onOutsidePointerDown, true);
     return () => window.removeEventListener('pointerdown', onOutsidePointerDown, true);
-  }, [isFocused, appearanceOpen, layerOpen]);
+  }, [isFocused, appearanceOpen, layerOpen, textColorOpen]);
 
   useEffect(() => {
     if (!isFocusedRef.current) {
@@ -4857,10 +4860,11 @@ function DraggableTextBlock({
 
     let detectedSize = 15;
     let detectedFont: string = TEXT_FONTS[0].css;
+    let detectedColor: string | null = null;
     const anchorEl =
-      range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-        ? (range.commonAncestorContainer as HTMLElement)
-        : range.commonAncestorContainer.parentElement;
+      range.startContainer.nodeType === Node.ELEMENT_NODE
+        ? (range.startContainer as HTMLElement)
+        : range.startContainer.parentElement;
     if (anchorEl && editor.contains(anchorEl)) {
       const cs = window.getComputedStyle(anchorEl);
       const parsedPx = Math.round(parseFloat(cs.fontSize) || 15);
@@ -4876,6 +4880,11 @@ function DraggableTextBlock({
           (f.id === 'hand' && (ff.includes('trebuchet') || ff.includes('cursive')))
       );
       if (matchedFont) detectedFont = matchedFont.css;
+      const rgbMatch = cs.color.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/);
+      if (rgbMatch) {
+        const toHex = (n: number) => Math.max(0, Math.min(255, n)).toString(16).padStart(2, '0');
+        detectedColor = `#${toHex(Number(rgbMatch[1]))}${toHex(Number(rgbMatch[2]))}${toHex(Number(rgbMatch[3]))}`.toUpperCase();
+      }
     }
 
     setFormatState((prev) => ({
@@ -4886,13 +4895,26 @@ function DraggableTextBlock({
       strikeThrough: document.queryCommandState('strikeThrough'),
       fontSize: detectedSize,
       fontFamily: detectedFont,
+      color: detectedColor ?? prev.color,
     }));
   }, []);
 
-  const restoreSelection = (): Selection | null => {
+  // Keep savedRangeRef synced on touchscreens, double-clicks, and Ctrl+A via selectionchange
+  useEffect(() => {
+    if (block.blockType !== 'note' || (!selected && !isFocused)) return;
+    const onSelectionChange = () => {
+      captureSelection();
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    return () => document.removeEventListener('selectionchange', onSelectionChange);
+  }, [block.blockType, selected, isFocused, captureSelection]);
+
+  const restoreSelection = (focusEditor = true): Selection | null => {
     const editor = editorRef.current;
     if (!editor) return null;
-    editor.focus();
+    if (focusEditor) {
+      editor.focus();
+    }
     const sel = window.getSelection();
     if (!sel) return null;
     if (savedRangeRef.current && editor.contains(savedRangeRef.current.commonAncestorContainer)) {
@@ -4927,40 +4949,133 @@ function DraggableTextBlock({
     commitRichEditorContent();
   };
 
-  const applyInlineSpanStyle = (prop: 'fontSize' | 'fontFamily' | 'color', value: string) => {
-    if (!canEdit || !editorRef.current) return;
-    const sel = restoreSelection();
+  const applyInlineSpanStyle = (
+    prop: 'fontSize' | 'fontFamily' | 'color',
+    value: string,
+    options?: { focusEditor?: boolean }
+  ) => {
+    const editor = editorRef.current;
+    if (!canEdit || !editor) return;
+    const shouldFocus = options?.focusEditor !== false;
+    const sel = restoreSelection(shouldFocus);
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
 
-    if (range.collapsed) {
-      // Insert a styled typing span at caret so newly typed text immediately uses the selected style
-      const span = document.createElement('span');
-      span.style[prop] = value;
-      const zwsp = document.createTextNode('\u200B');
-      span.appendChild(zwsp);
-      range.insertNode(span);
-      const nextRange = document.createRange();
-      nextRange.setStart(zwsp, 1);
-      nextRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(nextRange);
-      savedRangeRef.current = nextRange.cloneRange();
-    } else {
-      // Use browser native execCommand wrapping to cleanly split across nodes, then convert to clean <span>
-      document.execCommand('fontSize', false, '7');
-      const markers = editorRef.current.querySelectorAll('font[size="7"]');
-      let lastSpan: HTMLSpanElement | null = null;
-      markers.forEach((marker) => {
-        const span = document.createElement('span');
-        span.style[prop] = value;
-        while (marker.firstChild) span.appendChild(marker.firstChild);
-        marker.replaceWith(span);
-        lastSpan = span;
+    const clearConflictingStyle = (root: ParentNode) => {
+      root.querySelectorAll('*').forEach((child) => {
+        const el = child as HTMLElement;
+        if (el.style) {
+          el.style[prop] = '';
+        }
+        if (prop === 'color' && el.hasAttribute('color')) {
+          el.removeAttribute('color');
+        }
       });
-      if (lastSpan) {
+    };
+
+    if (range.collapsed) {
+      // Reuse current empty/ZWSP typing span if caret is already inside one
+      const startEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      if (
+        startEl &&
+        startEl !== editor &&
+        startEl.tagName === 'SPAN' &&
+        (startEl.textContent === '\u200B' || startEl.textContent === '')
+      ) {
+        startEl.style[prop] = value;
+      } else {
+        // Insert a styled typing span at caret so newly typed text immediately uses the selected style
+        const span = document.createElement('span');
+        if (value) {
+          span.style[prop] = value;
+        }
+        const zwsp = document.createTextNode('\u200B');
+        span.appendChild(zwsp);
+        if (!value && prop === 'color') {
+          // Step outside any enclosing colored span when resetting to default text color
+          let coloredAncestor: HTMLElement | null = startEl;
+          while (coloredAncestor && coloredAncestor !== editor) {
+            if (coloredAncestor.style?.color) break;
+            coloredAncestor = coloredAncestor.parentElement;
+          }
+          if (coloredAncestor && coloredAncestor !== editor && coloredAncestor.parentNode) {
+            const afterRange = document.createRange();
+            afterRange.setStartAfter(coloredAncestor);
+            afterRange.collapse(true);
+            afterRange.insertNode(span);
+          } else {
+            range.insertNode(span);
+          }
+        } else {
+          range.insertNode(span);
+        }
         const nextRange = document.createRange();
-        nextRange.selectNodeContents(lastSpan);
+        nextRange.setStart(zwsp, 1);
+        nextRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(nextRange);
+        savedRangeRef.current = nextRange.cloneRange();
+      }
+    } else {
+      let replacedSpans: HTMLSpanElement[] = [];
+
+      if (shouldFocus) {
+        try {
+          document.execCommand('styleWithCSS', false, 'false');
+        } catch {
+          // Ignore browsers that disallow styleWithCSS
+        }
+        document.execCommand('fontSize', false, '7');
+        const markers = editor.querySelectorAll('font[size="7"]');
+        markers.forEach((marker) => {
+          const span = document.createElement('span');
+          if (value) {
+            span.style[prop] = value;
+          }
+          while (marker.firstChild) span.appendChild(marker.firstChild);
+          clearConflictingStyle(span);
+          marker.replaceWith(span);
+          replacedSpans.push(span);
+        });
+      }
+
+      // Direct Range fallback (also handles live updates while native color dialog holds focus)
+      if (replacedSpans.length === 0) {
+        try {
+          const fragment = range.extractContents();
+          clearConflictingStyle(fragment);
+          const span = document.createElement('span');
+          if (value) {
+            span.style[prop] = value;
+          }
+          span.appendChild(fragment);
+          range.insertNode(span);
+          replacedSpans = [span];
+        } catch {
+          // Ignore invalid range extractions
+        }
+      }
+
+      // When resetting color on a selection inside a colored ancestor, clear that ancestor if it matches
+      if (!value && prop === 'color' && replacedSpans.length > 0) {
+        for (const sp of replacedSpans) {
+          let ancestor = sp.parentElement;
+          while (ancestor && ancestor !== editor) {
+            if (ancestor.style?.color) {
+              ancestor.style.color = '';
+            }
+            ancestor = ancestor.parentElement;
+          }
+        }
+      }
+
+      if (replacedSpans.length > 0) {
+        const nextRange = document.createRange();
+        nextRange.setStartBefore(replacedSpans[0]);
+        nextRange.setEndAfter(replacedSpans[replacedSpans.length - 1]);
         sel.removeAllRanges();
         sel.addRange(nextRange);
         savedRangeRef.current = nextRange.cloneRange();
@@ -4972,7 +5087,10 @@ function DraggableTextBlock({
     } else if (prop === 'fontFamily') {
       setFormatState((prev) => ({ ...prev, fontFamily: value }));
     } else if (prop === 'color') {
-      setFormatState((prev) => ({ ...prev, color: value }));
+      setFormatState((prev) => ({
+        ...prev,
+        color: value || (darkMode ? '#F1F5F9' : '#111827'),
+      }));
     }
     commitRichEditorContent();
   };
@@ -5375,6 +5493,7 @@ function DraggableTextBlock({
       isFocused ||
       appearanceOpen ||
       layerOpen ||
+      textColorOpen ||
       isDraggingOrResizing ||
       isRotating ||
       mapControlsActive);
@@ -5384,7 +5503,7 @@ function DraggableTextBlock({
     canEdit &&
     (selected || isFocused) &&
     (block.blockType === 'note' || (block.blockType === 'markdown' && mdMode === 'edit'));
-  const chromeBelow = pos.y < (showFormattingBar ? 92 : 44);
+  const chromeBelow = pos.y < (textColorOpen ? 132 : showFormattingBar ? 92 : 44);
   const frameClass = !showChrome
     ? 'border-transparent shadow-none'
     : isActive
@@ -5682,26 +5801,32 @@ function DraggableTextBlock({
 
                 <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
 
-                {/* Text Color Picker */}
-                <label
-                  title="Textfarbe wählen"
-                  className="w-7 h-7 rounded-md hover:bg-slate-200/80 dark:hover:bg-slate-800 flex flex-col items-center justify-center cursor-pointer relative"
+                {/* Text Color Picker Toggle */}
+                <button
+                  type="button"
+                  title="Schriftfarbe wählen"
+                  aria-label="Schriftfarbe wählen"
+                  aria-expanded={textColorOpen}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    captureSelection();
+                    setTextColorOpen((open) => !open);
+                  }}
+                  className={`h-7 px-1.5 rounded-md flex items-center gap-1 transition-colors cursor-pointer ${
+                    textColorOpen
+                      ? 'bg-purple-100 dark:bg-purple-950/70 text-[#6B21A8] dark:text-purple-300 ring-1 ring-[#6B21A8]/40'
+                      : 'hover:bg-slate-200/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                  }`}
                 >
-                  <span className="text-[11px] font-bold leading-none text-slate-800 dark:text-slate-200">
-                    A
+                  <span className="flex flex-col items-center justify-center">
+                    <span className="text-[11px] font-bold leading-none">A</span>
+                    <span
+                      className="w-3.5 h-1 rounded-xs mt-0.5 border border-black/10 dark:border-white/20"
+                      style={{ backgroundColor: formatState.color }}
+                    />
                   </span>
-                  <span
-                    className="w-3.5 h-1 rounded-xs mt-0.5"
-                    style={{ backgroundColor: formatState.color }}
-                  />
-                  <input
-                    type="color"
-                    aria-label="Textfarbe"
-                    value={HEX_COLOR_RE.test(formatState.color) ? formatState.color : '#111827'}
-                    onChange={(e) => applyInlineSpanStyle('color', e.target.value)}
-                    className="sr-only"
-                  />
-                </label>
+                  <ChevronDown className="w-2.5 h-2.5 opacity-65" />
+                </button>
 
                 <div className="w-px h-4 bg-slate-200 dark:bg-slate-700 mx-0.5" />
 
@@ -5741,6 +5866,7 @@ function DraggableTextBlock({
                   title="Zu Markdown-Modus wechseln"
                   onMouseDown={(e) => {
                     e.preventDefault();
+                    setTextColorOpen(false);
                     switchNoteToMarkdown();
                   }}
                   className="h-7 px-1.5 rounded-md text-[11px] font-mono font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer"
@@ -5748,6 +5874,90 @@ function DraggableTextBlock({
                   <FileCode2 className="w-3.5 h-3.5" />
                   <span>MD</span>
                 </button>
+              </div>
+            )}
+
+            {/* Expandable Rich-Text Font Color Swatch Bar */}
+            {block.blockType === 'note' && (selected || isFocused) && textColorOpen && (
+              <div
+                className="px-2 py-1.5 border-t border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-[#111318] flex flex-wrap items-center gap-1.5"
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mr-0.5">
+                  Schriftfarbe:
+                </span>
+                <button
+                  type="button"
+                  title="Standardfarbe zurücksetzen"
+                  aria-label="Standardfarbe zurücksetzen"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    applyInlineSpanStyle('color', '');
+                  }}
+                  className="h-6 px-1.5 rounded-md border border-slate-300 dark:border-slate-600 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Standard
+                </button>
+                {(
+                  [
+                    { label: 'Schwarz', value: '#111827' },
+                    { label: 'Weiß', value: '#F8FAFC' },
+                    { label: 'Grau', value: '#64748B' },
+                    { label: 'Rot', value: '#DC2626' },
+                    { label: 'Orange', value: '#EA580C' },
+                    { label: 'Bernstein', value: '#D97706' },
+                    { label: 'Grün', value: '#16A34A' },
+                    { label: 'Türkis', value: '#0D9488' },
+                    { label: 'Blau', value: '#2563EB' },
+                    { label: 'Violett', value: '#6B21A8' },
+                    { label: 'Pink', value: '#DB2777' },
+                  ] as const
+                ).map((swatch) => {
+                  const active = formatState.color.toUpperCase() === swatch.value;
+                  return (
+                    <button
+                      key={swatch.value}
+                      type="button"
+                      title={swatch.label}
+                      aria-label={`Schriftfarbe ${swatch.label}`}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyInlineSpanStyle('color', swatch.value);
+                      }}
+                      className={`w-6 h-6 rounded-full border transition-transform hover:scale-110 cursor-pointer ${
+                        active
+                          ? 'ring-2 ring-[#6B21A8] ring-offset-1 dark:ring-offset-[#111318] border-transparent'
+                          : 'border-slate-300 dark:border-slate-600'
+                      }`}
+                      style={{ backgroundColor: swatch.value }}
+                    />
+                  );
+                })}
+
+                <label
+                  title="Eigene Schriftfarbe wählen"
+                  onPointerDown={() => captureSelection()}
+                  className="h-6 px-1.5 rounded-md border border-dashed border-slate-400 dark:border-slate-500 text-[10px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1 cursor-pointer relative"
+                >
+                  <Palette className="w-3 h-3" />
+                  <span>Eigene</span>
+                  <input
+                    type="color"
+                    aria-label="Eigene Schriftfarbe wählen"
+                    value={HEX_COLOR_RE.test(formatState.color) ? formatState.color : '#111827'}
+                    onInput={(e) =>
+                      applyInlineSpanStyle('color', (e.target as HTMLInputElement).value.toUpperCase(), {
+                        focusEditor: false,
+                      })
+                    }
+                    onChange={(e) =>
+                      applyInlineSpanStyle('color', e.target.value.toUpperCase(), {
+                        focusEditor: false,
+                      })
+                    }
+                    className="sr-only"
+                  />
+                </label>
               </div>
             )}
 
