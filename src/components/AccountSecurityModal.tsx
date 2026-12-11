@@ -63,10 +63,10 @@ export function AccountSecurityModal({
   onUserUpdated,
 }: AccountSecurityModalProps) {
   const isLocal = user.authProvider === 'local';
-  const [tab, setTab] = useState<SecurityTab>(isLocal ? 'password' : '2fa');
+  const [tab, setTab] = useState<SecurityTab>('password');
 
   const [security, setSecurity] = useState<UserSecurityStatus | null>(null);
-  const [loadingSecurity, setLoadingSecurity] = useState(true);
+  const [loadingSecurity, setLoadingSecurity] = useState(isLocal);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Password tab state
@@ -99,6 +99,10 @@ export function AccountSecurityModal({
   const webAuthnSupported = typeof window !== 'undefined' && browserSupportsWebAuthn();
 
   const loadSecurity = useCallback(async () => {
+    if (!isLocal) {
+      setLoadingSecurity(false);
+      return;
+    }
     setLoadingSecurity(true);
     try {
       const data = await api.getSecurityStatus();
@@ -108,11 +112,13 @@ export function AccountSecurityModal({
     } finally {
       setLoadingSecurity(false);
     }
-  }, []);
+  }, [isLocal]);
 
   useEffect(() => {
-    void loadSecurity();
-  }, [loadSecurity]);
+    if (isLocal) {
+      void loadSecurity();
+    }
+  }, [isLocal, loadSecurity]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -328,9 +334,9 @@ export function AccountSecurityModal({
           </button>
         </div>
 
-        {/* Tab Bar */}
-        <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 shrink-0">
-          {isLocal && (
+        {/* Tab Bar (local accounts only) */}
+        {isLocal && (
+          <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -346,49 +352,60 @@ export function AccountSecurityModal({
               <KeyRound className="w-3.5 h-3.5" />
               <span>Passwort</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => {
-              setTab('2fa');
-              setNotice(null);
-            }}
-            className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
-              tab === '2fa'
-                ? 'border-[#6B21A8] text-[#6B21A8] dark:text-purple-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>2FA (App)</span>
-            {security?.totpEnabled && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-label="Aktiv" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('passkeys');
-              setNotice(null);
-            }}
-            className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
-              tab === 'passkeys'
-                ? 'border-[#6B21A8] text-[#6B21A8] dark:text-purple-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Fingerprint className="w-3.5 h-3.5" />
-            <span>Passkeys</span>
-            {security && security.passkeys.length > 0 && (
-              <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                ({security.passkeys.length})
-              </span>
-            )}
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('2fa');
+                setNotice(null);
+              }}
+              className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                tab === '2fa'
+                  ? 'border-[#6B21A8] text-[#6B21A8] dark:text-purple-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Smartphone className="w-3.5 h-3.5" />
+              <span>2FA (App)</span>
+              {security?.totpEnabled && (
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" aria-label="Aktiv" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTab('passkeys');
+                setNotice(null);
+              }}
+              className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors flex items-center gap-1.5 cursor-pointer ${
+                tab === 'passkeys'
+                  ? 'border-[#6B21A8] text-[#6B21A8] dark:text-purple-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              }`}
+            >
+              <Fingerprint className="w-3.5 h-3.5" />
+              <span>Passkeys</span>
+              {security && security.passkeys.length > 0 && (
+                <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                  ({security.passkeys.length})
+                </span>
+              )}
+            </button>
+          </div>
+        )}
 
         {/* Scrollable Content */}
         <div className="p-5 overflow-y-auto flex-1 space-y-4">
+          {!isLocal && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F8F9FB] dark:bg-[#111318] p-4 space-y-1.5">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                Anmeldung über SSO-Anbieter
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Passwort, Zwei-Faktor-Authentifizierung (2FA) und Passkeys werden für dieses Konto
+                zentral über deinen SSO-Anbieter verwaltet.
+              </p>
+            </div>
+          )}
           {notice && (
             <div
               role={notice.kind === 'err' ? 'alert' : 'status'}
@@ -500,7 +517,7 @@ export function AccountSecurityModal({
           )}
 
           {/* ==================== TAB 2: 2FA (TOTP) ==================== */}
-          {tab === '2fa' && (
+          {tab === '2fa' && isLocal && (
             <div className="space-y-4">
               {loadingSecurity ? (
                 <p className="text-xs text-slate-500 py-6 text-center">Lade 2FA-Status…</p>
@@ -779,7 +796,7 @@ export function AccountSecurityModal({
           )}
 
           {/* ==================== TAB 3: PASSKEYS ==================== */}
-          {tab === 'passkeys' && (
+          {tab === 'passkeys' && isLocal && (
             <div className="space-y-4">
               <form
                 onSubmit={handleRegisterPasskey}

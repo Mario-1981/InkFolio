@@ -366,7 +366,7 @@ async function startServer(): Promise<void> {
       const envPass = process.env.ADMIN_BOOTSTRAP_PASSWORD;
 
       const row = await findUserByUsername(username);
-      if (!row || !row.active) {
+      if (!row || !row.active || row.auth_provider !== 'local') {
         res.status(401).json({ error: 'Ungültige Anmeldedaten.' });
         return;
       }
@@ -427,7 +427,7 @@ async function startServer(): Promise<void> {
       }
 
       const row = await findUserById(challenge.uid);
-      if (!row || !row.active) {
+      if (!row || !row.active || row.auth_provider !== 'local') {
         res.status(401).json({ error: 'Benutzerkonto ist nicht aktiv.' });
         return;
       }
@@ -547,6 +547,15 @@ async function startServer(): Promise<void> {
 
   app.get('/api/auth/security', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.json({
+          totpEnabled: false,
+          totpEnabledAt: null,
+          recoveryCodesRemaining: 0,
+          passkeys: [],
+        });
+        return;
+      }
       const [totpRow, passkeys] = await Promise.all([
         getUserTotpRow(req.user!.id),
         listUserPasskeysPublic(req.user!.id),
@@ -573,6 +582,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/2fa/setup', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten wird 2FA direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const existing = await getUserTotpRow(req.user!.id);
       if (existing && Boolean(existing.enabled)) {
         res.status(409).json({ error: '2FA ist für dieses Konto bereits aktiviert.' });
@@ -590,6 +603,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/2fa/verify-setup', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten wird 2FA direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
       if (!code) {
         res.status(400).json({ error: 'Bitte den 6-stelligen Code aus der Authenticator-App eingeben.' });
@@ -628,6 +645,10 @@ async function startServer(): Promise<void> {
       const userRow = await findUserById(req.user!.id);
       if (!userRow || !userRow.active) {
         res.status(401).json({ error: 'Benutzerkonto ist nicht aktiv.' });
+        return;
+      }
+      if (userRow.auth_provider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten wird 2FA direkt über den SSO-Anbieter verwaltet.' });
         return;
       }
 
@@ -681,6 +702,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/2fa/recovery-codes/regenerate', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten wird 2FA direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
       if (!code) {
         res.status(400).json({ error: 'Bitte aktuellen 6-stelligen 2FA-Code bestätigen.' });
@@ -705,9 +730,13 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Passkey registration (authenticated)
+  // Passkey registration (authenticated, local accounts only)
   app.post('/api/auth/passkeys/register/options', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten werden Passkeys direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const existing = await listUserPasskeysRaw(req.user!.id);
       const options = await createPasskeyRegistrationOptions(req.user!, existing, req);
       res.json({ options });
@@ -718,6 +747,10 @@ async function startServer(): Promise<void> {
 
   app.post('/api/auth/passkeys/register/verify', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten werden Passkeys direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const response = req.body?.response;
       const rawName = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
       if (!response || typeof response !== 'object') {
@@ -748,6 +781,10 @@ async function startServer(): Promise<void> {
 
   app.delete('/api/auth/passkeys/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      if (req.user!.authProvider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten werden Passkeys direkt über den SSO-Anbieter verwaltet.' });
+        return;
+      }
       const removed = await deleteUserPasskey(req.params.id, req.user!.id);
       if (!removed) {
         res.status(404).json({ error: 'Passkey nicht gefunden.' });
@@ -759,7 +796,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Passkey passwordless login (public)
+  // Passkey passwordless login (public, local accounts only)
   app.post('/api/auth/passkeys/login/options', async (req, res) => {
     try {
       const ssoPolicy = await getSsoAuthPolicy();
@@ -774,7 +811,7 @@ async function startServer(): Promise<void> {
       let userPasskeys = undefined;
       if (username) {
         const userRow = await findUserByUsername(username);
-        if (userRow && userRow.active) {
+        if (userRow && userRow.active && userRow.auth_provider === 'local') {
           const rows = await listUserPasskeysRaw(userRow.id);
           if (rows.length > 0) {
             userPasskeys = rows;
@@ -814,6 +851,10 @@ async function startServer(): Promise<void> {
       const userRow = await findUserById(passkeyRow.user_id);
       if (!userRow || !userRow.active) {
         res.status(401).json({ error: 'Benutzerkonto ist nicht aktiv.' });
+        return;
+      }
+      if (userRow.auth_provider !== 'local') {
+        res.status(403).json({ error: 'Bitte über den SSO-Anbieter anmelden.' });
         return;
       }
 
@@ -2955,6 +2996,10 @@ async function startServer(): Promise<void> {
       const target = await findUserById(req.params.id);
       if (!target) {
         res.status(404).json({ error: 'Benutzer nicht gefunden.' });
+        return;
+      }
+      if (target.auth_provider !== 'local') {
+        res.status(400).json({ error: 'Für SSO-Konten wird 2FA direkt über den SSO-Anbieter verwaltet.' });
         return;
       }
       await deleteUserTotp(target.id);

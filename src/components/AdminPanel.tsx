@@ -850,18 +850,19 @@ export function AdminPanel({
                         </td>
                         <td className="py-3 px-4 text-slate-600 dark:text-slate-400">
                           <div>{u.authProvider === 'sso' ? 'SSO' : 'Lokal'}</div>
-                          {(u.totpEnabled || (u.passkeyCount ?? 0) > 0) && (
-                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
-                              {[
-                                u.totpEnabled ? '2FA aktiv' : null,
-                                (u.passkeyCount ?? 0) > 0
-                                  ? `${u.passkeyCount} ${u.passkeyCount === 1 ? 'Passkey' : 'Passkeys'}`
-                                  : null,
-                              ]
-                                .filter(Boolean)
-                                .join(' · ')}
-                            </div>
-                          )}
+                          {u.authProvider === 'local' &&
+                            (u.totpEnabled || (u.passkeyCount ?? 0) > 0) && (
+                              <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5">
+                                {[
+                                  u.totpEnabled ? '2FA aktiv' : null,
+                                  (u.passkeyCount ?? 0) > 0
+                                    ? `${u.passkeyCount} ${u.passkeyCount === 1 ? 'Passkey' : 'Passkeys'}`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
                         </td>
                         <td className="py-3 px-4 text-xs font-medium">
                           <span
@@ -933,7 +934,7 @@ export function AdminPanel({
                                     Passwort
                                   </button>
                                 )}
-                                {u.totpEnabled && (
+                                {u.authProvider === 'local' && u.totpEnabled && (
                                   <button
                                     type="button"
                                     onClick={() => handleResetUser2fa(u)}

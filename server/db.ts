@@ -1036,6 +1036,21 @@ export async function findUserBySsoSubject(subject: string): Promise<StoredUserR
 }
 
 export async function toPublicUser(row: StoredUserRow): Promise<User> {
+  if (row.auth_provider !== 'local') {
+    return {
+      id: row.id,
+      username: row.username,
+      displayName: row.display_name,
+      email: row.email,
+      role: row.role,
+      authProvider: row.auth_provider,
+      ssoSubject: row.sso_subject,
+      active: Boolean(row.active),
+      createdAt: row.created_at,
+      totpEnabled: false,
+      passkeyCount: 0,
+    };
+  }
   const [totpRow, pkCountRow] = await Promise.all([
     activeAdapter.queryOne<{ enabled: number }>(
       'SELECT enabled FROM user_totp WHERE user_id = ?',

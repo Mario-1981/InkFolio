@@ -1639,18 +1639,20 @@ export default function App() {
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <button
-            type="button"
-            onClick={() => {
-              setAccountSecurityOpen(true);
-              setSidebarOpen(false);
-            }}
-            title="Konto & Sicherheit (Passwort, 2FA, Passkeys)"
-            aria-label="Konto & Sicherheit"
-            className="w-9 h-9 rounded-lg text-slate-500 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-          >
-            <ShieldCheck className="w-4 h-4" />
-          </button>
+          {user.authProvider === 'local' && (
+            <button
+              type="button"
+              onClick={() => {
+                setAccountSecurityOpen(true);
+                setSidebarOpen(false);
+              }}
+              title="Konto & Sicherheit (Passwort, 2FA, Passkeys)"
+              aria-label="Konto & Sicherheit"
+              className="w-9 h-9 rounded-lg text-slate-500 hover:text-[#6B21A8] dark:hover:text-purple-400 hover:bg-slate-200/70 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
+            >
+              <ShieldCheck className="w-4 h-4" />
+            </button>
+          )}
           <button
             type="button"
             onClick={handleLogout}
@@ -2106,8 +2108,8 @@ export default function App() {
         />
       )}
 
-      {/* Account Security Modal (Password, 2FA, Passkeys) */}
-      {accountSecurityOpen && (
+      {/* Account Security Modal (Password, 2FA, Passkeys — local accounts only) */}
+      {accountSecurityOpen && user.authProvider === 'local' && (
         <AccountSecurityModal
           user={user}
           onClose={() => setAccountSecurityOpen(false)}
