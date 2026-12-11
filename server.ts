@@ -2255,8 +2255,8 @@ async function startServer(): Promise<void> {
         mimeType,
         sizeBytes: totalBytes,
         kind,
-        x: Math.max(8, Math.round(x)),
-        y: Math.max(8, Math.round(y)),
+        x: Math.max(-100000, Math.min(100000, Math.round(Number.isFinite(x) ? x : 64))),
+        y: Math.max(-100000, Math.min(100000, Math.round(Number.isFinite(y) ? y : 80))),
         width: defaultWidth,
         height: defaultHeight,
         createdBy: req.user!.id,
@@ -2296,8 +2296,12 @@ async function startServer(): Promise<void> {
         rotation?: number;
         hidden?: boolean;
       } = {};
-      if (req.body?.x !== undefined) attPatch.x = Math.max(8, Math.round(Number(req.body.x)));
-      if (req.body?.y !== undefined) attPatch.y = Math.max(8, Math.round(Number(req.body.y)));
+      if (req.body?.x !== undefined && Number.isFinite(Number(req.body.x))) {
+        attPatch.x = Math.max(-100000, Math.min(100000, Math.round(Number(req.body.x))));
+      }
+      if (req.body?.y !== undefined && Number.isFinite(Number(req.body.y))) {
+        attPatch.y = Math.max(-100000, Math.min(100000, Math.round(Number(req.body.y))));
+      }
       if (req.body?.width !== undefined) {
         attPatch.width = Math.max(200, Math.min(1200, Math.round(Number(req.body.width))));
       }

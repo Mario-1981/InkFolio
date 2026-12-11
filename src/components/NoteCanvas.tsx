@@ -817,8 +817,8 @@ export function NoteCanvas({
       setTool('select');
       const offset = (blocks.length + attachments.length) * 32;
       onUploadFiles(Array.from(files), {
-        x: Math.max(24, Math.round(64 - camera.panX / camera.zoom + (offset % 140))),
-        y: Math.max(24, Math.round(80 - camera.panY / camera.zoom + (offset % 240))),
+        x: Math.round(64 - camera.panX / camera.zoom + (offset % 140)),
+        y: Math.round(80 - camera.panY / camera.zoom + (offset % 240)),
       });
     };
     window.addEventListener('paste', handlePaste);
@@ -864,8 +864,8 @@ export function NoteCanvas({
     setTool('select');
     const offset = (blocks.length + attachments.length) * 32;
     onUploadFiles([file], {
-      x: Math.max(24, Math.round(64 - camera.panX / camera.zoom + (offset % 140))),
-      y: Math.max(24, Math.round(80 - camera.panY / camera.zoom + (offset % 240))),
+      x: Math.round(64 - camera.panX / camera.zoom + (offset % 140)),
+      y: Math.round(80 - camera.panY / camera.zoom + (offset % 240)),
     });
   };
 
@@ -875,8 +875,8 @@ export function NoteCanvas({
       setTool('select');
       const offset = (blocks.length + attachments.length) * 32;
       onUploadFiles(Array.from(list), {
-        x: Math.max(24, Math.round(64 - camera.panX / camera.zoom + (offset % 140))),
-        y: Math.max(24, Math.round(80 - camera.panY / camera.zoom + (offset % 240))),
+        x: Math.round(64 - camera.panX / camera.zoom + (offset % 140)),
+        y: Math.round(80 - camera.panY / camera.zoom + (offset % 240)),
       });
     }
     e.target.value = '';
@@ -906,8 +906,8 @@ export function NoteCanvas({
     setTool('select');
     const world = screenToWorld(e.clientX, e.clientY);
     onUploadFiles(files, {
-      x: Math.max(16, Math.round(world.x)),
-      y: Math.max(16, Math.round(world.y)),
+      x: Math.round(world.x),
+      y: Math.round(world.y),
     });
   };
 
@@ -5118,8 +5118,8 @@ function DraggableTextBlock({
       }
       setPos((p) => ({
         ...p,
-        x: Math.max(8, origX + (me.clientX - startX) / zoom),
-        y: Math.max(8, origY + (me.clientY - startY) / zoom),
+        x: origX + (me.clientX - startX) / zoom,
+        y: origY + (me.clientY - startY) / zoom,
       }));
     };
     const onUp = (me: PointerEvent) => {
@@ -5131,8 +5131,8 @@ function DraggableTextBlock({
       if (!moved) return;
       const finalPos = {
         ...pos,
-        x: Math.max(8, Math.round(origX + (me.clientX - startX) / zoom)),
-        y: Math.max(8, Math.round(origY + (me.clientY - startY) / zoom)),
+        x: Math.round(origX + (me.clientX - startX) / zoom),
+        y: Math.round(origY + (me.clientY - startY) / zoom),
       };
       setPos(finalPos);
       const currentContent =
@@ -6434,8 +6434,8 @@ function DraggableAttachmentCard({
       if (me.pointerId !== pointerId) return;
       setBox({
         ...orig,
-        x: Math.max(8, orig.x + (me.clientX - startX) / zoom),
-        y: Math.max(8, orig.y + (me.clientY - startY) / zoom),
+        x: orig.x + (me.clientX - startX) / zoom,
+        y: orig.y + (me.clientY - startY) / zoom,
       });
     };
     const onUp = (me: PointerEvent) => {
@@ -6446,8 +6446,8 @@ function DraggableAttachmentCard({
       setIsDraggingOrResizing(false);
       const next = {
         ...orig,
-        x: Math.max(8, Math.round(orig.x + (me.clientX - startX) / zoom)),
-        y: Math.max(8, Math.round(orig.y + (me.clientY - startY) / zoom)),
+        x: Math.round(orig.x + (me.clientX - startX) / zoom),
+        y: Math.round(orig.y + (me.clientY - startY) / zoom),
       };
       setBox(next);
       onUpdateLayout({
