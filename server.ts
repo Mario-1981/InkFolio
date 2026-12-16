@@ -142,6 +142,7 @@ import {
   verifyPasskeyRegistration,
   verifyTotpCode,
 } from './server/mfa.ts';
+import { fetchOidcDiscovery, verifyOidcToken } from './server/oidcCrypto.ts';
 import { RealtimeHub } from './server/realtime.ts';
 import { evaluatePasswordPolicy } from './src/lib/passwordPolicy.ts';
 import {
@@ -164,6 +165,7 @@ interface PendingSsoState {
   providerId: string;
   codeVerifier: string;
   redirectUri: string;
+  nonce?: string;
   createdAt: number;
 }
 
@@ -896,11 +898,16 @@ async function startServer(): Promise<void> {
         .update(codeVerifier)
         .digest('base64url');
 
+      const scopeStr = provider.scopes || 'openid profile email';
+      const isOidcScope = /\bopenid\b/i.test(scopeStr);
+      const nonce = isOidcScope ? crypto.randomBytes(24).toString('base64url') : undefined;
+
       const redirectUri = `${getAppBaseUrl(req)}/auth/sso/callback`;
       pendingSsoStates.set(state, {
         providerId: provider.id,
         codeVerifier,
         redirectUri,
+        nonce,
         createdAt: Date.now(),
       });
 
@@ -908,11 +915,14 @@ async function startServer(): Promise<void> {
         client_id: clientId,
         redirect_uri: redirectUri,
         response_type: 'code',
-        scope: provider.scopes || 'openid profile email',
+        scope: scopeStr,
         state,
         code_challenge: codeChallenge,
         code_challenge_method: 'S256',
       });
+      if (nonce) {
+        params.set('nonce', nonce);
+      }
 
       res.json({ url: `${authUrlParsed.toString()}?${params.toString()}` });
     } catch (err) {
@@ -984,6 +994,7 @@ async function startServer(): Promise<void> {
           Accept: 'application/json',
         },
         body: body.toString(),
+        signal: AbortSignal.timeout(10_000),
       });
 
       if (!tokenRes.ok) {
@@ -996,37 +1007,89 @@ async function startServer(): Promise<void> {
         id_token?: string;
       };
 
+      const jwksUri = (provider.jwks_uri || '').trim();
+      const issuerUrl = (provider.issuer_url || '').trim();
+
+      let idTokenSub = '';
       let subject = '';
       let email: string | null = null;
       let displayName = '';
       let preferredUsername = '';
 
+      // 1. Cryptographically verify OIDC id_token (supports ML-DSA-65, ML-DSA-87, ML-DSA-44, RS*, PS*, ES*, EdDSA)
+      if (tokenJson.id_token && (jwksUri || issuerUrl)) {
+        const verified = await verifyOidcToken(tokenJson.id_token, {
+          jwksUri,
+          issuerUrl,
+          expectedClientId: clientId,
+          expectedNonce: pending.nonce,
+          requireExp: true,
+          validateAudience: true,
+        });
+        const claims = verified.claims;
+        idTokenSub = typeof claims.sub === 'string' ? claims.sub : '';
+        subject = idTokenSub;
+        email = typeof claims.email === 'string' ? claims.email : null;
+        displayName = String(claims.name || claims.preferred_username || email || '');
+        preferredUsername = String(claims.preferred_username || email?.split('@')[0] || '');
+      }
+
+      // 2. Fetch UserInfo endpoint (supports both JSON and signed JWT responses, e.g. ML-DSA-65/87)
       if (provider.user_info_url && tokenJson.access_token) {
         const uiUrl = assertSafeExternalUrl(provider.user_info_url);
         const uiRes = await fetch(uiUrl.toString(), {
           headers: {
             Authorization: `Bearer ${tokenJson.access_token}`,
-            Accept: 'application/json',
+            Accept: 'application/json, application/jwt',
           },
+          signal: AbortSignal.timeout(10_000),
         });
         if (uiRes.ok) {
-          const ui = (await uiRes.json()) as Record<string, unknown>;
-          subject = String(ui.sub || ui.id || '');
-          email = typeof ui.email === 'string' ? ui.email : null;
-          displayName = String(ui.name || ui.preferred_username || ui.login || email || '');
-          preferredUsername = String(ui.preferred_username || ui.login || email?.split('@')[0] || '');
+          const contentType = (uiRes.headers.get('content-type') || '').toLowerCase();
+          let ui: Record<string, unknown>;
+          if (contentType.includes('application/jwt')) {
+            const rawJwt = (await uiRes.text()).trim();
+            const verifiedUi = await verifyOidcToken(rawJwt, {
+              jwksUri,
+              issuerUrl,
+              expectedClientId: clientId,
+              requireExp: false,
+              validateAudience: false,
+            });
+            ui = verifiedUi.claims;
+          } else {
+            ui = (await uiRes.json()) as Record<string, unknown>;
+          }
+
+          const uiSub = String(ui.sub || ui.id || '');
+          if (idTokenSub && uiSub && uiSub !== idTokenSub) {
+            renderErrorHtml(
+              'Benutzerkennung (sub) zwischen ID-Token und UserInfo-Antwort stimmt nicht überein.'
+            );
+            return;
+          }
+          if (!subject && uiSub) {
+            subject = uiSub;
+          }
+          if (typeof ui.email === 'string' && ui.email) {
+            email = ui.email;
+          }
+          const uiDisplayName = String(ui.name || ui.preferred_username || ui.login || email || '');
+          if (uiDisplayName) {
+            displayName = uiDisplayName;
+          }
+          const uiPreferred = String(
+            ui.preferred_username || ui.login || email?.split('@')[0] || ''
+          );
+          if (uiPreferred) {
+            preferredUsername = uiPreferred;
+          }
         }
-      } else if (tokenJson.id_token) {
-        const parts = tokenJson.id_token.split('.');
-        if (parts.length === 3) {
-          const claims = JSON.parse(
-            Buffer.from(parts[1], 'base64url').toString('utf8')
-          ) as Record<string, unknown>;
-          subject = String(claims.sub || '');
-          email = typeof claims.email === 'string' ? claims.email : null;
-          displayName = String(claims.name || claims.preferred_username || email || '');
-          preferredUsername = String(claims.preferred_username || email?.split('@')[0] || '');
-        }
+      } else if (tokenJson.id_token && !jwksUri && !issuerUrl) {
+        renderErrorHtml(
+          'Für die kryptografische Prüfung des ID-Tokens muss eine Issuer-URL oder JWKS-URL im SSO-Anbieter hinterlegt sein.'
+        );
+        return;
       }
 
       if (!subject) {
@@ -3092,18 +3155,14 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Issuer-URL erforderlich.' });
         return;
       }
-      const discoveryUrl = assertSafeExternalUrl(`${issuer}/.well-known/openid-configuration`);
-      const resp = await fetch(discoveryUrl.toString(), { headers: { Accept: 'application/json' } });
-      if (!resp.ok) {
-        res.status(400).json({ error: `OIDC Discovery fehlgeschlagen (HTTP ${resp.status}).` });
-        return;
-      }
-      const doc = (await resp.json()) as Record<string, unknown>;
+      const meta = await fetchOidcDiscovery(issuer, true);
       res.json({
-        issuerUrl: String(doc.issuer || issuer),
-        authorizationUrl: String(doc.authorization_endpoint || ''),
-        tokenUrl: String(doc.token_endpoint || ''),
-        userInfoUrl: String(doc.userinfo_endpoint || ''),
+        issuerUrl: meta.issuer || issuer,
+        jwksUri: meta.jwksUri,
+        authorizationUrl: meta.authorizationEndpoint,
+        tokenUrl: meta.tokenEndpoint,
+        userInfoUrl: meta.userInfoEndpoint,
+        supportedSigningAlgs: meta.supportedSigningAlgs,
       });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -3119,6 +3178,8 @@ async function startServer(): Promise<void> {
       }
       assertSafeExternalUrl(String(b.authorizationUrl));
       assertSafeExternalUrl(String(b.tokenUrl));
+      if (b.issuerUrl) assertSafeExternalUrl(String(b.issuerUrl));
+      if (b.jwksUri) assertSafeExternalUrl(String(b.jwksUri));
       if (b.userInfoUrl) assertSafeExternalUrl(String(b.userInfoUrl));
 
       const enabled = Boolean(b.enabled ?? true);
@@ -3140,10 +3201,19 @@ async function startServer(): Promise<void> {
       const provider = await saveSsoProvider({
         id: typeof b.id === 'string' ? b.id : undefined,
         name: String(b.name),
-        providerType: ['oidc', 'entra', 'keycloak', 'authentik', 'google', 'github'].includes(b.providerType)
+        providerType: [
+          'oidc',
+          'pocketid',
+          'entra',
+          'keycloak',
+          'authentik',
+          'google',
+          'github',
+        ].includes(b.providerType)
           ? b.providerType
           : 'oidc',
         issuerUrl: String(b.issuerUrl || ''),
+        jwksUri: String(b.jwksUri || ''),
         authorizationUrl: String(b.authorizationUrl),
         tokenUrl: String(b.tokenUrl),
         userInfoUrl: String(b.userInfoUrl || ''),

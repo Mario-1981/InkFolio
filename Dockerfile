@@ -23,7 +23,7 @@ RUN npm run build && \
       --format=esm \
       --packages=external \
       --outfile=dist-server/server.mjs && \
-    node -e "const fs = require('node:fs'); const p = JSON.parse(fs.readFileSync('package.json', 'utf8')); const keep = ['dotenv', 'express', 'mysql2', 'qrcode', '@simplewebauthn/server', 'ws']; const dependencies = Object.fromEntries(keep.map((k) => [k, p.dependencies[k]])); fs.writeFileSync('package.runtime.json', JSON.stringify({ name: p.name, version: p.version, private: true, type: p.type, dependencies }, null, 2));"
+    node -e "const fs = require('node:fs'); const p = JSON.parse(fs.readFileSync('package.json', 'utf8')); const keep = ['@noble/post-quantum', '@simplewebauthn/server', 'dotenv', 'express', 'mysql2', 'qrcode', 'ws']; const dependencies = Object.fromEntries(keep.map((k) => [k, p.dependencies[k]])); fs.writeFileSync('package.runtime.json', JSON.stringify({ name: p.name, version: p.version, private: true, type: p.type, dependencies }, null, 2));"
 
 # =========================================================
 # Stage 2: Minimal Alpine Production Runtime

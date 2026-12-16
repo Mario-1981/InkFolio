@@ -47,13 +47,21 @@ type AdminTab = 'users' | 'database' | 'sso';
 
 const SSO_PRESETS: Record<
   SsoProviderAdmin['providerType'],
-  { label: string; auth: string; token: string; userInfo: string; scopes: string }
+  { label: string; auth: string; token: string; userInfo: string; jwks?: string; scopes: string }
 > = {
   oidc: {
     label: 'Generisches OIDC',
     auth: '',
     token: '',
     userInfo: '',
+    scopes: 'openid profile email',
+  },
+  pocketid: {
+    label: 'Pocket ID',
+    auth: 'https://id.example.com/authorize',
+    token: 'https://id.example.com/api/oidc/token',
+    userInfo: 'https://id.example.com/api/oidc/userinfo',
+    jwks: 'https://id.example.com/.well-known/jwks.json',
     scopes: 'openid profile email',
   },
   entra: {
@@ -156,6 +164,7 @@ export function AdminPanel({
   const [ssoName, setSsoName] = useState('');
   const [ssoType, setSsoType] = useState<SsoProviderAdmin['providerType']>('oidc');
   const [ssoIssuer, setSsoIssuer] = useState('');
+  const [ssoJwksUri, setSsoJwksUri] = useState('');
   const [ssoAuthUrl, setSsoAuthUrl] = useState('');
   const [ssoTokenUrl, setSsoTokenUrl] = useState('');
   const [ssoUserInfoUrl, setSsoUserInfoUrl] = useState('');
@@ -164,6 +173,7 @@ export function AdminPanel({
   const [ssoScopes, setSsoScopes] = useState('openid profile email');
   const [ssoAutoProv, setSsoAutoProv] = useState(true);
   const [ssoEnabled, setSsoEnabled] = useState(true);
+  const [ssoDiscoveredAlgs, setSsoDiscoveredAlgs] = useState<string[]>([]);
   const [copiedCb, setCopiedCb] = useState(false);
 
   const applyStorageStatusToForm = (st: StorageStatus) => {
@@ -519,6 +529,7 @@ export function AdminPanel({
     if (p.auth) setSsoAuthUrl(p.auth);
     if (p.token) setSsoTokenUrl(p.token);
     if (p.userInfo) setSsoUserInfoUrl(p.userInfo);
+    if (p.jwks) setSsoJwksUri(p.jwks);
     setSsoScopes(p.scopes);
   };
 
@@ -530,10 +541,18 @@ export function AdminPanel({
     try {
       const doc = await api.adminDiscoverOidc(ssoIssuer);
       setSsoIssuer(doc.issuerUrl);
+      setSsoJwksUri(doc.jwksUri || '');
       setSsoAuthUrl(doc.authorizationUrl);
       setSsoTokenUrl(doc.tokenUrl);
       setSsoUserInfoUrl(doc.userInfoUrl);
-      showOk('OIDC-Endpunkte wurden automatisch ermittelt.');
+      const algs = Array.isArray(doc.supportedSigningAlgs) ? doc.supportedSigningAlgs : [];
+      setSsoDiscoveredAlgs(algs);
+      const pqAlgs = algs.filter((a) => a.startsWith('ML-DSA-'));
+      showOk(
+        pqAlgs.length > 0
+          ? `OIDC-Endpunkte ermittelt. Quantensichere Signaturalgorithmen erkannt: ${pqAlgs.join(', ')}.`
+          : 'OIDC-Endpunkte und JWKS-URL wurden automatisch ermittelt.'
+      );
     } catch (err) {
       showErr((err as Error).message);
     }
@@ -547,6 +566,7 @@ export function AdminPanel({
         name: ssoName,
         providerType: ssoType,
         issuerUrl: ssoIssuer,
+        jwksUri: ssoJwksUri,
         authorizationUrl: ssoAuthUrl,
         tokenUrl: ssoTokenUrl,
         userInfoUrl: ssoUserInfoUrl,
@@ -573,6 +593,7 @@ export function AdminPanel({
         name: p.name,
         providerType: p.providerType,
         issuerUrl: p.issuerUrl,
+        jwksUri: p.jwksUri,
         authorizationUrl: p.authorizationUrl,
         tokenUrl: p.tokenUrl,
         userInfoUrl: p.userInfoUrl,
@@ -598,6 +619,7 @@ export function AdminPanel({
     setSsoName('');
     setSsoType('oidc');
     setSsoIssuer('');
+    setSsoJwksUri('');
     setSsoAuthUrl('');
     setSsoTokenUrl('');
     setSsoUserInfoUrl('');
@@ -606,6 +628,7 @@ export function AdminPanel({
     setSsoScopes('openid profile email');
     setSsoAutoProv(true);
     setSsoEnabled(true);
+    setSsoDiscoveredAlgs([]);
   };
 
   const editSsoProvider = (p: SsoProviderAdmin) => {
@@ -613,6 +636,7 @@ export function AdminPanel({
     setSsoName(p.name);
     setSsoType(p.providerType);
     setSsoIssuer(p.issuerUrl);
+    setSsoJwksUri(p.jwksUri || '');
     setSsoAuthUrl(p.authorizationUrl);
     setSsoTokenUrl(p.tokenUrl);
     setSsoUserInfoUrl(p.userInfoUrl);
@@ -621,6 +645,7 @@ export function AdminPanel({
     setSsoScopes(p.scopes);
     setSsoAutoProv(p.autoProvision);
     setSsoEnabled(p.enabled);
+    setSsoDiscoveredAlgs([]);
   };
 
   const handleDeleteSso = async (id: string) => {
@@ -1907,22 +1932,50 @@ export function AdminPanel({
               </div>
 
               {/* OIDC Discovery helper */}
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="url"
-                  placeholder="OIDC Issuer-URL für Auto-Discovery (z. B. https://sso.example.com/realms/main)"
-                  value={ssoIssuer}
-                  onChange={(e) => setSsoIssuer(e.target.value)}
-                  className="flex-1 h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
-                />
-                <button
-                  type="button"
-                  onClick={handleDiscoverOidc}
-                  className="h-10 px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <Wand2 className="w-4 h-4" />
-                  <span>Auto-Discovery</span>
-                </button>
+              <div className="space-y-2">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    placeholder="OIDC Issuer-URL für Auto-Discovery (z. B. https://id.example.com)"
+                    value={ssoIssuer}
+                    onChange={(e) => setSsoIssuer(e.target.value)}
+                    className="flex-1 h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm text-slate-900 dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleDiscoverOidc}
+                    className="h-10 px-4 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <Wand2 className="w-4 h-4" />
+                    <span>Auto-Discovery</span>
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Unterstützt kryptografische ID-Token- und UserInfo-Signaturprüfung inklusive quantensicherer
+                  Post-Quantum-Algorithmen{' '}
+                  <span className="font-mono text-slate-700 dark:text-slate-200">ML-DSA-65</span> und{' '}
+                  <span className="font-mono text-slate-700 dark:text-slate-200">ML-DSA-87</span> (z. B. Pocket ID)
+                  sowie RS256/384/512, PS256/384/512, ES256/384/512 und EdDSA.
+                </p>
+                {ssoDiscoveredAlgs.length > 0 && (
+                  <div className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 flex flex-wrap items-center gap-1.5">
+                    <span className="font-medium text-slate-600 dark:text-slate-400">
+                      Vom Anbieter gemeldete Signaturalgorithmen:
+                    </span>
+                    {ssoDiscoveredAlgs.map((alg) => (
+                      <span
+                        key={alg}
+                        className={`font-mono px-1.5 py-0.5 rounded text-[11px] ${
+                          alg.startsWith('ML-DSA-')
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 font-semibold'
+                            : 'bg-slate-200/70 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {alg}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1982,6 +2035,18 @@ export function AdminPanel({
                     type="url"
                     value={ssoUserInfoUrl}
                     onChange={(e) => setSsoUserInfoUrl(e.target.value)}
+                    className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    JWKS Endpoint URL (Signaturschlüssel, optional bei Issuer-URL)
+                  </label>
+                  <input
+                    type="url"
+                    placeholder="https://id.example.com/.well-known/jwks.json"
+                    value={ssoJwksUri}
+                    onChange={(e) => setSsoJwksUri(e.target.value)}
                     className="w-full h-10 px-3 rounded-lg bg-white dark:bg-[#111318] border border-slate-300 dark:border-slate-700 text-sm font-mono"
                   />
                 </div>

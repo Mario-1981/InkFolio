@@ -91,6 +91,7 @@ interface StoredSsoRow {
   name: string;
   provider_type: SsoProviderAdmin['providerType'];
   issuer_url: string;
+  jwks_uri: string;
   authorization_url: string;
   token_url: string;
   user_info_url: string;
@@ -312,6 +313,7 @@ CREATE TABLE IF NOT EXISTS sso_providers (
   name TEXT NOT NULL,
   provider_type TEXT NOT NULL DEFAULT 'oidc',
   issuer_url TEXT NOT NULL DEFAULT '',
+  jwks_uri TEXT NOT NULL DEFAULT '',
   authorization_url TEXT NOT NULL,
   token_url TEXT NOT NULL,
   user_info_url TEXT NOT NULL DEFAULT '',
@@ -562,6 +564,7 @@ const MARIADB_SCHEMA_STATEMENTS = [
     name VARCHAR(255) NOT NULL,
     provider_type VARCHAR(32) NOT NULL DEFAULT 'oidc',
     issuer_url VARCHAR(512) NOT NULL DEFAULT '',
+    jwks_uri VARCHAR(512) NOT NULL DEFAULT '',
     authorization_url VARCHAR(512) NOT NULL,
     token_url VARCHAR(512) NOT NULL,
     user_info_url VARCHAR(512) NOT NULL DEFAULT '',
@@ -726,6 +729,7 @@ class SqliteAdapter implements DatabaseAdapter {
     this.ensureColumn('page_attachments', 'z_index', 'INTEGER NOT NULL DEFAULT 1');
     this.ensureColumn('page_attachments', 'rotation', 'REAL NOT NULL DEFAULT 0');
     this.ensureColumn('page_attachments', 'hidden', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('sso_providers', 'jwks_uri', "TEXT NOT NULL DEFAULT ''");
   }
 
   private ensureColumn(table: string, column: string, definition: string): void {
@@ -830,6 +834,7 @@ class MariaDbAdapter implements DatabaseAdapter {
         'ALTER TABLE page_attachments ADD COLUMN z_index INT NOT NULL DEFAULT 1',
         'ALTER TABLE page_attachments ADD COLUMN rotation DOUBLE NOT NULL DEFAULT 0',
         'ALTER TABLE page_attachments ADD COLUMN hidden TINYINT(1) NOT NULL DEFAULT 0',
+        "ALTER TABLE sso_providers ADD COLUMN jwks_uri VARCHAR(512) NOT NULL DEFAULT ''",
       ];
       for (const alter of alterStatements) {
         try {
@@ -2394,6 +2399,7 @@ export async function listSsoProvidersAdmin(): Promise<SsoProviderAdmin[]> {
     name: r.name,
     providerType: r.provider_type,
     issuerUrl: r.issuer_url,
+    jwksUri: r.jwks_uri || '',
     authorizationUrl: r.authorization_url,
     tokenUrl: r.token_url,
     userInfoUrl: r.user_info_url,
@@ -2415,6 +2421,7 @@ export async function saveSsoProvider(input: {
   name: string;
   providerType: SsoProviderAdmin['providerType'];
   issuerUrl: string;
+  jwksUri?: string;
   authorizationUrl: string;
   tokenUrl: string;
   userInfoUrl: string;
@@ -2425,6 +2432,7 @@ export async function saveSsoProvider(input: {
   enabled: boolean;
 }): Promise<SsoProviderAdmin> {
   const now = nowIso();
+  const normalizedJwksUri = (input.jwksUri || '').trim();
   if (input.id) {
     const existing = await getSsoProviderRaw(input.id);
     if (!existing) throw new Error('SSO-Anbieter nicht gefunden');
@@ -2434,7 +2442,7 @@ export async function saveSsoProvider(input: {
         : existing.client_secret;
     await activeAdapter.execute(
       `UPDATE sso_providers
-       SET name = ?, provider_type = ?, issuer_url = ?, authorization_url = ?, token_url = ?,
+       SET name = ?, provider_type = ?, issuer_url = ?, jwks_uri = ?, authorization_url = ?, token_url = ?,
            user_info_url = ?, client_id = ?, client_secret = ?, scopes = ?, auto_provision = ?,
            default_group_id = NULL, enabled = ?
        WHERE id = ?`,
@@ -2442,6 +2450,7 @@ export async function saveSsoProvider(input: {
         input.name.trim(),
         input.providerType,
         input.issuerUrl.trim(),
+        normalizedJwksUri,
         input.authorizationUrl.trim(),
         input.tokenUrl.trim(),
         input.userInfoUrl.trim(),
@@ -2459,13 +2468,14 @@ export async function saveSsoProvider(input: {
     const id = generateId('sso');
     await activeAdapter.execute(
       `INSERT INTO sso_providers
-       (id, name, provider_type, issuer_url, authorization_url, token_url, user_info_url, client_id, client_secret, scopes, auto_provision, default_group_id, enabled, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+       (id, name, provider_type, issuer_url, jwks_uri, authorization_url, token_url, user_info_url, client_id, client_secret, scopes, auto_provision, default_group_id, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
       [
         id,
         input.name.trim(),
         input.providerType,
         input.issuerUrl.trim(),
+        normalizedJwksUri,
         input.authorizationUrl.trim(),
         input.tokenUrl.trim(),
         input.userInfoUrl.trim(),

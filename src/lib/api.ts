@@ -602,9 +602,11 @@ export const api = {
   adminDiscoverOidc: (issuerUrl: string) =>
     request<{
       issuerUrl: string;
+      jwksUri: string;
       authorizationUrl: string;
       tokenUrl: string;
       userInfoUrl: string;
+      supportedSigningAlgs: string[];
     }>('/api/admin/sso/discover', {
       method: 'POST',
       body: JSON.stringify({ issuerUrl }),
@@ -615,6 +617,7 @@ export const api = {
     name: string;
     providerType: SsoProviderAdmin['providerType'];
     issuerUrl: string;
+    jwksUri?: string;
     authorizationUrl: string;
     tokenUrl: string;
     userInfoUrl: string;

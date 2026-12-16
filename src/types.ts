@@ -248,12 +248,13 @@ export interface PageDetail {
 export interface SsoProviderPublic {
   id: string;
   name: string;
-  providerType: 'oidc' | 'entra' | 'keycloak' | 'authentik' | 'google' | 'github';
+  providerType: 'oidc' | 'pocketid' | 'entra' | 'keycloak' | 'authentik' | 'google' | 'github';
   enabled: boolean;
 }
 
 export interface SsoProviderAdmin extends SsoProviderPublic {
   issuerUrl: string;
+  jwksUri: string;
   authorizationUrl: string;
   tokenUrl: string;
   userInfoUrl: string;
